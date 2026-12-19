@@ -15,18 +15,36 @@ import {
 } from "./control.js";
 import { registerChatHandlers, registerChatRoutes } from "./chat.js";
 
-const allowedOrigins = (process.env.ALLOWED_ORIGINS || "http://localhost:5173")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+const ALLOWED_ORIGIN_LIST = new Set([
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "https://desktop-8tsq8ur-1.tailbec3dc.ts.net",
+  ...(process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean),
+]);
+
+function isOriginAllowed(origin: string | undefined): boolean {
+  if (!origin) return true;
+  if (ALLOWED_ORIGIN_LIST.has(origin)) return true;
+  return origin.startsWith("https://") && origin.endsWith(".vercel.app");
+}
+
+const corsOrigin = (
+  origin: string | undefined,
+  callback: (err: Error | null, allow?: boolean) => void,
+) => {
+  callback(null, isOriginAllowed(origin));
+};
 
 const app = express();
-app.use(cors({ origin: allowedOrigins }));
+app.use(cors({ origin: corsOrigin }));
 app.use(express.json());
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
-  cors: { origin: allowedOrigins },
+  cors: { origin: corsOrigin },
 });
 
 registerControlHandlers(io);
