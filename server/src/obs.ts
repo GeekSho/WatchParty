@@ -27,3 +27,41 @@ export async function connectObs(): Promise<void> {
     console.warn(`[obs] failed to connect to ${url}: ${message}`);
   }
 }
+
+function waitForStreamStopped(timeoutMs = 5000): Promise<void> {
+  return new Promise((resolve) => {
+    const onState = (data: { outputState: string }) => {
+      if (data.outputState !== "OBS_WEBSOCKET_OUTPUT_STOPPED") return;
+      cleanup();
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      resolve();
+    }, timeoutMs);
+    const cleanup = () => {
+      clearTimeout(timer);
+      obs.off("StreamStateChanged", onState);
+    };
+    obs.on("StreamStateChanged", onState);
+  });
+}
+
+export async function setFps(fps: 30 | 60): Promise<30 | 60> {
+  if (!connected) throw new Error("OBS is not connected");
+
+  const { outputActive } = await obs.call("GetStreamStatus");
+  if (outputActive) {
+    const stopped = waitForStreamStopped();
+    await obs.call("StopStream");
+    await stopped;
+  }
+
+  await obs.call("SetVideoSettings", { fpsNumerator: fps, fpsDenominator: 1 });
+
+  if (outputActive) {
+    await obs.call("StartStream");
+  }
+
+  return fps;
+}
