@@ -42,6 +42,32 @@ const KEY_TO_VK: Record<string, number> = {
   m: 0x4d,
 };
 
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+];
+
+function parseIceServersFromLinkHeader(header: string | null): RTCIceServer[] {
+  if (!header) return [];
+  const servers: RTCIceServer[] = [];
+
+  for (const entry of header.split(/,(?=\s*<)/)) {
+    const urlMatch = entry.match(/<([^>]+)>/);
+    if (!urlMatch || !/;\s*rel=["']?ice-server["']?/i.test(entry)) continue;
+
+    const server: RTCIceServer = { urls: urlMatch[1].trim() };
+    const usernameMatch = entry.match(/;\s*username=(?:"([^"]*)"|([^;\s]*))/i);
+    const credentialMatch = entry.match(/;\s*credential=(?:"([^"]*)"|([^;\s]*))/i);
+    const username = usernameMatch?.[1] ?? usernameMatch?.[2];
+    const credential = credentialMatch?.[1] ?? credentialMatch?.[2];
+
+    if (username) server.username = username;
+    if (credential) server.credential = credential;
+    servers.push(server);
+  }
+
+  return servers;
+}
+
 function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2000): Promise<void> {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise((resolve) => {
@@ -202,7 +228,7 @@ export function StreamStage({
     };
 
     const start = async () => {
-      const pc = new RTCPeerConnection();
+      const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
       pcRef.current = pc;
       pc.addTransceiver("video", { direction: "recvonly" });
       pc.addTransceiver("audio", { direction: "recvonly" });
@@ -249,6 +275,15 @@ export function StreamStage({
         const location = res.headers.get("Location");
         if (location) {
           resourceUrlRef.current = new URL(location, whepUrl).toString();
+        }
+
+        const extraIceServers = parseIceServersFromLinkHeader(res.headers.get("Link"));
+        if (extraIceServers.length > 0) {
+          try {
+            pc.setConfiguration({ iceServers: [...DEFAULT_ICE_SERVERS, ...extraIceServers] });
+          } catch {
+            // Ignore invalid ice-server Link headers
+          }
         }
 
         const answerSdp = await res.text();
