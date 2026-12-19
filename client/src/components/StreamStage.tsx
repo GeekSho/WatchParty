@@ -113,9 +113,33 @@ export function StreamStage({
   const [volume, setVolume] = useState(0.8);
   const [attempt, setAttempt] = useState(0);
   const [videoBox, setVideoBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
+  const [portalActive, setPortalActive] = useState(false);
+  const [portalPos, setPortalPos] = useState<{ nx: number; ny: number } | null>(null);
 
   const whepUrl = room.whep_url || WHEP_URL;
   const canForwardInput = isController && role === "guest";
+  const canEnterPortal = isController && role === "host" && room.is_live && !portalActive;
+
+  useEffect(() => {
+    if (!room.is_live) {
+      setPortalActive(false);
+      setPortalPos(null);
+      return;
+    }
+    const onPortalState = (state: { active: boolean }) => {
+      setPortalActive(state.active);
+      if (!state.active) setPortalPos(null);
+    };
+    const onPortalCursor = (pos: { nx: number; ny: number }) => setPortalPos(pos);
+    socket.on("portal:state", onPortalState);
+    socket.on("portal:cursor", onPortalCursor);
+    return () => {
+      socket.off("portal:state", onPortalState);
+      socket.off("portal:cursor", onPortalCursor);
+      setPortalActive(false);
+      setPortalPos(null);
+    };
+  }, [room.is_live]);
 
   const teardown = useCallback(() => {
     if (retryTimerRef.current !== null) {
@@ -291,6 +315,21 @@ export function StreamStage({
     socket.emit("input:key", { vk });
   };
 
+  const handleVideoClick = (e: React.MouseEvent<HTMLVideoElement>) => {
+    if (!canEnterPortal || !videoRef.current) return;
+    const video = videoRef.current;
+    const rect = video.getBoundingClientRect();
+    const point = getNormalizedPoint(video, e.clientX, e.clientY);
+    if (!point) return;
+    const dpr = window.devicePixelRatio || 1;
+    socket.emit("portal:enter", {
+      nx: point.nx,
+      ny: point.ny,
+      stageW: rect.width * dpr,
+      stageH: rect.height * dpr,
+    });
+  };
+
   const handleFullscreen = () => {
     const el = containerRef.current;
     if (!el) return;
@@ -339,6 +378,7 @@ export function StreamStage({
         autoPlay
         muted
         playsInline
+        onClick={handleVideoClick}
         onPointerMove={handlePointerMove}
         onPointerDown={(e) => handlePointerButton(e, "down")}
         onPointerUp={(e) => handlePointerButton(e, "up")}
@@ -346,6 +386,34 @@ export function StreamStage({
         onWheel={handleWheel}
         className={`h-full w-full object-contain ${isController ? "cursor-crosshair" : "cursor-default"}`}
       />
+
+      {portalActive && (
+        <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full border border-border/80 bg-black/75 px-3 py-1 text-[11px] font-medium text-ink">
+          Controlling Display 2 · Press F2 to exit
+        </div>
+      )}
+
+      {portalActive && portalPos && videoBox.width > 0 && (
+        <svg
+          aria-hidden="true"
+          width="18"
+          height="18"
+          viewBox="0 0 20 20"
+          overflow="visible"
+          style={{
+            transform: `translate3d(${videoBox.left + portalPos.nx * videoBox.width}px, ${videoBox.top + portalPos.ny * videoBox.height}px, 0)`,
+          }}
+          className="pointer-events-none absolute top-0 left-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
+        >
+          <path
+            d="M0 0 L0 15 L4.2 11.2 L7.1 17.2 L9.3 16.1 L6.4 10.2 L12 10.2 Z"
+            fill="#f2f1ec"
+            stroke="#111110"
+            strokeWidth="1.5"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
 
       {isController && videoBox.width > 0 && (
         <svg
@@ -373,7 +441,10 @@ export function StreamStage({
         </div>
       )}
 
-      <div className="absolute right-2 bottom-2 flex items-center gap-1.5 rounded border border-border/80 bg-black/60 p-1 text-xs md:right-3 md:bottom-3 md:gap-2 md:px-2">
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="absolute right-2 bottom-2 flex items-center gap-1.5 rounded border border-border/80 bg-black/60 p-1 text-xs md:right-3 md:bottom-3 md:gap-2 md:px-2"
+      >
         {role === "host" && (
           <button
             type="button"

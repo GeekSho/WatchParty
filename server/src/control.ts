@@ -61,6 +61,7 @@ try {
 
 const SetCursorPos = user32.func("int SetCursorPos(int x, int y)");
 const GetCursorPos = user32.func("int GetCursorPos(_Out_ POINT *lpPoint)");
+const GetAsyncKeyState = user32.func("GetAsyncKeyState", "int16", ["int"]);
 const GetSystemMetrics = user32.func("int GetSystemMetrics(int nIndex)");
 const GetMonitorInfoA = user32.func(
   "int GetMonitorInfoA(void *hMonitor, _Inout_ MONITORINFO *lpmi)",
@@ -126,7 +127,21 @@ function rectToBounds(rc: Rect): Bounds {
   return { x: rc.left, y: rc.top, w: rc.right - rc.left, h: rc.bottom - rc.top };
 }
 
-function getTargetBounds(): Bounds {
+export function isKeyDown(vk: number): boolean {
+  return (GetAsyncKeyState(vk) & 0x8000) !== 0;
+}
+
+export function getCursorPos(): Point {
+  const pos: Point = { x: 0, y: 0 };
+  GetCursorPos(pos);
+  return pos;
+}
+
+export function setCursorPos(x: number, y: number): void {
+  SetCursorPos(x, y);
+}
+
+export function getTargetBounds(): Bounds {
   const envX = Number(process.env.MONITOR_X);
   const envY = Number(process.env.MONITOR_Y);
   const envW = Number(process.env.MONITOR_W);
@@ -178,7 +193,7 @@ function getTargetBounds(): Bounds {
   };
 }
 
-function moveAbsolute(nx: number, ny: number): void {
+export function moveAbsolute(nx: number, ny: number): void {
   const bounds = getTargetBounds();
   const cx = clamp(nx, 0, 1);
   const cy = clamp(ny, 0, 1);
@@ -248,12 +263,19 @@ function typeText(text: string): void {
   }
 }
 
+let activeControllerId: string | null = null;
+
+export function getControllerId(): string | null {
+  return activeControllerId;
+}
+
 export function registerControlHandlers(io: Server): void {
   let hostId: string | null = null;
   let controllerId: string | null = null;
   let pendingRequestId: string | null = null;
 
   const emitState = () => {
+    activeControllerId = controllerId;
     io.emit("control:state", { hostId, controllerId, pendingRequestId });
   };
 
