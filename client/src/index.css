@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@theme {
+  --color-bg: #111110;
+  --color-surface: #1b1b19;
+  --color-border: #2e2e2a;
+  --color-ink: #f2f1ec;
+  --color-muted: #9b998f;
+  --color-accent: #ff4f1f;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: var(--color-bg);
+    color: var(--color-ink);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-border) transparent;
+  }
+}

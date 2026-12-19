@@ -1,0 +1,276 @@
+import { useEffect, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
+import { Keyboard, MessageSquare } from "lucide-react";
+import { AuthGate } from "./components/AuthGate";
+import { ChatPanel } from "./components/ChatPanel";
+import { HomePage } from "./components/HomePage";
+import { StreamStage } from "./components/StreamStage";
+import { TopBar } from "./components/TopBar";
+import { Trackpad } from "./components/Trackpad";
+import { socket } from "./lib/socket";
+import { supabase } from "./lib/supabase";
+import type { ControlState, FpsMode, Role, Room } from "./types";
+
+type MobileTab = "chat" | "trackpad";
+
+const INITIAL_CONTROL: ControlState = {
+  hostId: null,
+  controllerId: null,
+  pendingRequestId: null,
+};
+
+function resolveInitialRole(email?: string): Role {
+  const saved = localStorage.getItem("wp:role");
+  if (saved === "host" || saved === "guest") return saved;
+  return email === import.meta.env.VITE_HOST_EMAIL ? "host" : "guest";
+}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+
+  const [role, setRole] = useState<Role>(() => resolveInitialRole());
+  const [connected, setConnected] = useState(socket.connected);
+  const [socketId, setSocketId] = useState<string | null>(socket.id ?? null);
+  const [controlState, setControlState] = useState<ControlState>(INITIAL_CONTROL);
+  const [fps, setFps] = useState<FpsMode>(60);
+  const [fpsSwitching, setFpsSwitching] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>("trackpad");
+  const [reconnectSignal, setReconnectSignal] = useState(0);
+  const [virtualCursor, setVirtualCursor] = useState({ nx: 0.5, ny: 0.5 });
+  const [chatReady, setChatReady] = useState(false);
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      if (data.session) setRole(resolveInitialRole(data.session.user.email));
+      setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      if (nextSession) {
+        setRole(resolveInitialRole(nextSession.user.email));
+      } else {
+        setActiveRoom(null);
+      }
+    });
+
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  const activeRoomId = activeRoom?.id ?? null;
+
+  useEffect(() => {
+    if (!activeRoomId) {
+      setChatReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    setChatReady(false);
+
+    void (async () => {
+      await supabase.rpc("enter_room", { p_room_id: activeRoomId, p_idle_minutes: 5 });
+      if (!cancelled) setChatReady(true);
+    })();
+
+    const heartbeat = window.setInterval(() => {
+      void supabase
+        .from("rooms")
+        .update({ last_active_at: new Date().toISOString() })
+        .eq("id", activeRoomId);
+    }, 60_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeat);
+    };
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    if (!activeRoomId) return;
+
+    const channel = supabase
+      .channel(`room-${activeRoomId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "rooms",
+          filter: `id=eq.${activeRoomId}`,
+        },
+        (payload) => setActiveRoom(payload.new as Room),
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    const onConnect = () => {
+      setConnected(true);
+      setSocketId(socket.id ?? null);
+      socket.emit("role:register", { role });
+    };
+    const onDisconnect = () => {
+      setConnected(false);
+      setSocketId(null);
+    };
+    const onControlState = (next: ControlState) => setControlState(next);
+    const onObsFps = (next: FpsMode) => {
+      setFps(next);
+      setFpsSwitching(false);
+    };
+
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("control:state", onControlState);
+    socket.on("obs:fps", onObsFps);
+
+    if (socket.connected) onConnect();
+
+    return () => {
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("control:state", onControlState);
+      socket.off("obs:fps", onObsFps);
+    };
+  }, [role]);
+
+  const handleRoleChange = (nextRole: Role) => {
+    setRole(nextRole);
+    localStorage.setItem("wp:role", nextRole);
+    if (socket.connected) socket.emit("role:register", { role: nextRole });
+  };
+
+  const handleFpsChange = (nextFps: FpsMode) => {
+    if (nextFps === fps || fpsSwitching) return;
+    setFpsSwitching(true);
+    socket.emit("obs:set-fps", { fps: nextFps });
+    window.setTimeout(() => setFpsSwitching(false), 6000);
+  };
+
+  const handleToggleLive = async (live: boolean) => {
+    if (!activeRoom) return;
+    const { data, error } = await supabase
+      .from("rooms")
+      .update({ is_live: live })
+      .eq("id", activeRoom.id)
+      .select("*")
+      .single();
+    if (!error && data) setActiveRoom(data as Room);
+  };
+
+  if (authLoading) {
+    return (
+      <div className="flex h-dvh items-center justify-center bg-bg text-xs text-muted">
+        Loading...
+      </div>
+    );
+  }
+
+  if (!session) return <AuthGate />;
+
+  if (!activeRoom) {
+    return (
+      <HomePage
+        userEmail={session.user.email ?? ""}
+        onSelectRoom={setActiveRoom}
+      />
+    );
+  }
+
+  const isHost = socketId !== null && controlState.hostId === socketId;
+  const isController = socketId !== null && controlState.controllerId === socketId;
+  const isPendingSelf = socketId !== null && controlState.pendingRequestId === socketId;
+  const chatNode = chatReady ? (
+    <ChatPanel
+      roomId={activeRoom.id}
+      senderEmail={session.user.email ?? "user"}
+      role={role}
+    />
+  ) : (
+    <div className="flex-1 bg-bg" />
+  );
+
+  return (
+    <div className="flex h-dvh flex-col overflow-hidden bg-bg text-ink">
+      <TopBar
+        roomName={activeRoom.name}
+        onBack={() => setActiveRoom(null)}
+        onSignOut={() => void supabase.auth.signOut()}
+        role={role}
+        onRoleChange={handleRoleChange}
+        fps={fps}
+        fpsSwitching={fpsSwitching}
+        onFpsChange={handleFpsChange}
+        connected={connected}
+        isHost={isHost}
+        isController={isController}
+        isPendingSelf={isPendingSelf}
+        hasPendingRequest={controlState.pendingRequestId !== null}
+        onRequestControl={() => socket.emit("control:request")}
+        onRespondControl={(accept) => socket.emit("control:respond", { accept })}
+        onTakeBack={() => socket.emit("control:takeback")}
+        onReconnectStream={() => setReconnectSignal((prev) => prev + 1)}
+      />
+
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <StreamStage
+          room={activeRoom}
+          onToggleLive={(live) => void handleToggleLive(live)}
+          role={role}
+          fps={fps}
+          isController={isController}
+          virtualCursor={virtualCursor}
+          reconnectSignal={reconnectSignal}
+        />
+
+        <aside className="hidden shrink-0 border-l border-border bg-surface md:flex md:w-80 md:flex-col lg:w-96">
+          {chatNode}
+        </aside>
+      </div>
+
+      <div className="grid shrink-0 grid-cols-2 border-y border-border bg-surface md:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileTab("chat")}
+          aria-label="Chat tab"
+          className={`flex items-center justify-center border-t-2 py-2.5 transition-colors ${
+            mobileTab === "chat" ? "border-accent text-ink" : "border-transparent text-muted"
+          }`}
+        >
+          <MessageSquare className="h-4 w-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setMobileTab("trackpad")}
+          aria-label="Trackpad tab"
+          className={`flex items-center justify-center border-t-2 py-2.5 transition-colors ${
+            mobileTab === "trackpad" ? "border-accent text-ink" : "border-transparent text-muted"
+          }`}
+        >
+          <Keyboard className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col md:hidden">
+        {mobileTab === "trackpad" ? (
+          <Trackpad
+            isController={isController}
+            cursor={virtualCursor}
+            onCursorChange={setVirtualCursor}
+          />
+        ) : (
+          chatNode
+        )}
+      </div>
+    </div>
+  );
+}
