@@ -53,12 +53,14 @@ registerControlHandlers(io);
 registerChatHandlers(io);
 registerChatRoutes(app);
 
+let currentFps: 30 | 60 = 30;
+
 function isValidFps(value: unknown): value is 30 | 60 {
   return value === 30 || value === 60;
 }
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, obsConnected: isObsConnected() });
+  res.json({ ok: true, obsConnected: isObsConnected(), fps: currentFps });
 });
 
 app.post("/obs/fps", async (req, res) => {
@@ -70,6 +72,7 @@ app.post("/obs/fps", async (req, res) => {
 
   try {
     const applied = await setFps(fps);
+    currentFps = applied;
     io.emit("obs:fps", applied);
     res.json({ ok: true, fps: applied });
   } catch (err) {
@@ -138,6 +141,7 @@ setInterval(() => {
 
 io.on("connection", (socket) => {
   console.log(`[socket] connected: ${socket.id}`);
+  socket.emit("obs:fps", currentFps);
 
   socket.on("portal:enter", (payload: { nx?: unknown; ny?: unknown; stageW?: unknown; stageH?: unknown }) => {
     if (socket.id !== getControllerId()) return;
@@ -203,6 +207,7 @@ io.on("connection", (socket) => {
     if (!isValidFps(fps)) return;
     try {
       const applied = await setFps(fps);
+      currentFps = applied;
       io.emit("obs:fps", applied);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -221,4 +226,12 @@ const port = Number(process.env.PORT) || 3001;
 httpServer.listen(port, "0.0.0.0", async () => {
   console.log(`[server] listening on http://0.0.0.0:${port}`);
   await connectObs();
+  if (isObsConnected()) {
+    try {
+      currentFps = await setFps(30);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.warn(`[obs] failed to default fps to 30: ${message}`);
+    }
+  }
 });

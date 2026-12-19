@@ -70,7 +70,7 @@ export default function App() {
   const [connected, setConnected] = useState(socket.connected);
   const [socketId, setSocketId] = useState<string | null>(socket.id ?? null);
   const [controlState, setControlState] = useState<ControlState>(INITIAL_CONTROL);
-  const [fps, setFps] = useState<FpsMode>(60);
+  const [fps, setFps] = useState<FpsMode>(30);
   const [fpsSwitching, setFpsSwitching] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
   const [reconnectSignal, setReconnectSignal] = useState(0);
@@ -281,6 +281,7 @@ export default function App() {
 
   const handleToggleLive = async (live: boolean) => {
     if (!activeRoom) return;
+    if (live) setFps(30);
     const now = new Date().toISOString();
     const updates = live
       ? {
