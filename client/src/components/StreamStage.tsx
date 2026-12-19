@@ -270,9 +270,9 @@ export function StreamStage({
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
-    video.muted = muted;
+    video.muted = role === "host" ? true : muted;
     video.volume = volume;
-  }, [muted, volume, room.is_live]);
+  }, [muted, volume, role, isLive]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLVideoElement>) => {
     if (!canForwardInput || !videoRef.current) return;
@@ -362,7 +362,7 @@ export function StreamStage({
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      className="relative aspect-video w-full shrink-0 overflow-hidden bg-black outline-none md:aspect-auto md:min-h-0 md:flex-1"
+      className="relative aspect-video w-full shrink-0 overflow-hidden bg-black outline-none md:aspect-auto md:h-full md:min-h-0 md:flex-1"
     >
       <video
         ref={videoRef}
@@ -445,29 +445,33 @@ export function StreamStage({
             Stop Stream
           </button>
         )}
-        <button
-          type="button"
-          onClick={() => setMuted((prev) => !prev)}
-          className="p-1 text-ink hover:text-accent"
-          aria-label={muted ? "Unmute" : "Mute"}
-        >
-          {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-        </button>
+        {role !== "host" && (
+          <>
+            <button
+              type="button"
+              onClick={() => setMuted((prev) => !prev)}
+              className="p-1 text-ink hover:text-accent"
+              aria-label={muted ? "Unmute" : "Mute"}
+            >
+              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+            </button>
 
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.05}
-          value={muted ? 0 : volume}
-          onChange={(e) => {
-            const next = Number(e.target.value);
-            setVolume(next);
-            if (next > 0 && muted) setMuted(false);
-          }}
-          className="hidden w-20 accent-accent md:block"
-          aria-label="Volume"
-        />
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={muted ? 0 : volume}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                setVolume(next);
+                if (next > 0 && muted) setMuted(false);
+              }}
+              className="hidden w-20 accent-accent md:block"
+              aria-label="Volume"
+            />
+          </>
+        )}
 
         <button
           type="button"

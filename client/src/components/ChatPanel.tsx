@@ -48,6 +48,10 @@ export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const prevCountRef = useRef(0);
+  const channelIdRef = useRef<string>("");
+  if (!channelIdRef.current) {
+    channelIdRef.current = `${Math.random().toString(36).slice(2, 9)}`;
+  }
 
   useEffect(() => {
     let active = true;
@@ -68,7 +72,7 @@ export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
     void loadMessages();
 
     const channel = supabase
-      .channel(`messages-${roomId}`)
+      .channel(`messages-${roomId}-${channelIdRef.current}`)
       .on(
         "postgres_changes",
         {
@@ -123,7 +127,7 @@ export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-bg text-ink">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-bg text-ink">
       <div ref={scrollRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
         {messages.map((message) => {
           const isOwn = message.sender === sender;

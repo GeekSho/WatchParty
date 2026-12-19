@@ -13,7 +13,6 @@ interface TrackpadProps {
   onCursorChange: (next: CursorPos) => void;
 }
 
-const MOVE_THROTTLE_MS = 25;
 const SCROLL_STEP = 120;
 const SCROLL_REPEAT_MS = 90;
 
@@ -47,11 +46,26 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
   const startTimeRef = useRef(0);
   const movedRef = useRef(false);
   const cursorRef = useRef<CursorPos>(cursor);
-  const lastEmitRef = useRef(0);
+  const pendingDeltaRef = useRef({ dx: 0, dy: 0 });
+  const rafRef = useRef<number | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
   const kbInputRef = useRef<HTMLInputElement>(null);
 
   cursorRef.current = cursor;
+
+  const cancelMoveRaf = () => {
+    if (rafRef.current !== null) {
+      window.cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
+
+  const flushDelta = () => {
+    const { dx, dy } = pendingDeltaRef.current;
+    if (dx === 0 && dy === 0) return;
+    pendingDeltaRef.current = { dx: 0, dy: 0 };
+    socket.volatile.emit("input:move", { dx, dy });
+  };
 
   const stopScrollRepeat = () => {
     if (scrollTimerRef.current !== null) {
@@ -60,7 +74,12 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     }
   };
 
-  useEffect(() => stopScrollRepeat, []);
+  useEffect(() => {
+    return () => {
+      cancelMoveRaf();
+      stopScrollRepeat();
+    };
+  }, []);
 
   const startScrollRepeat = (deltaY: number) => {
     if (!isController) return;
@@ -94,20 +113,25 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     cursorRef.current = next;
     onCursorChange(next);
 
-    const now = performance.now();
-    if (now - lastEmitRef.current >= MOVE_THROTTLE_MS) {
-      lastEmitRef.current = now;
-      socket.emit("input:move", next);
+    pendingDeltaRef.current.dx += dx;
+    pendingDeltaRef.current.dy += dy;
+    if (rafRef.current === null) {
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        flushDelta();
+      });
     }
   };
 
   const onPadEnd = () => {
     if (!isController) return;
+    cancelMoveRaf();
     const elapsed = performance.now() - startTimeRef.current;
     if (!movedRef.current && elapsed < 220) {
+      pendingDeltaRef.current = { dx: 0, dy: 0 };
       socket.emit("input:click", { button: "left", action: "click" });
     } else if (movedRef.current) {
-      socket.emit("input:move", cursorRef.current);
+      flushDelta();
     }
     lastTouchRef.current = null;
   };

@@ -7,9 +7,11 @@ import { connectObs, isObsConnected, setFps } from "./obs.js";
 import {
   getControllerId,
   getCursorPos,
+  getPrimaryBounds,
   getTargetBounds,
   isKeyDown,
   moveAbsolute,
+  reclaimControl,
   registerControlHandlers,
   setCursorPos,
 } from "./control.js";
@@ -76,9 +78,18 @@ app.post("/obs/fps", async (req, res) => {
   }
 });
 
+interface PortalSession {
+  socketId: string;
+  originX: number;
+  originY: number;
+  stageW: number;
+  stageH: number;
+}
+
 const VK_F2 = 0x71;
 let portalTimer: NodeJS.Timeout | null = null;
-let portalSocketId: string | null = null;
+let portalSession: PortalSession | null = null;
+let f2WasDown = false;
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
@@ -89,12 +100,41 @@ function stopPortal(io: Server, notify = true): void {
     clearInterval(portalTimer);
     portalTimer = null;
   }
-  const prevId = portalSocketId;
-  portalSocketId = null;
+  const prevId = portalSession?.socketId ?? null;
+  portalSession = null;
   if (notify && prevId) {
     io.to(prevId).emit("portal:state", { active: false });
   }
 }
+
+setInterval(() => {
+  const down = isKeyDown(VK_F2);
+  const pressed = down && !f2WasDown;
+  f2WasDown = down;
+  if (!pressed) return;
+
+  if (portalSession) {
+    const { socketId, originX, originY, stageW, stageH } = portalSession;
+    const bounds = getTargetBounds();
+    const pos = getCursorPos();
+    const curNx = (pos.x - bounds.x) / Math.max(1, bounds.w - 1);
+    const curNy = (pos.y - bounds.y) / Math.max(1, bounds.h - 1);
+    stopPortal(io, false);
+    setCursorPos(
+      Math.round(originX + clamp01(curNx) * stageW),
+      Math.round(originY + clamp01(curNy) * stageH),
+    );
+    io.to(socketId).emit("portal:state", { active: false });
+    return;
+  }
+
+  reclaimControl(io);
+  const primary = getPrimaryBounds();
+  setCursorPos(
+    Math.round(primary.x + primary.w / 2),
+    Math.round(primary.y + primary.h / 2),
+  );
+}, 30);
 
 io.on("connection", (socket) => {
   console.log(`[socket] connected: ${socket.id}`);
@@ -123,7 +163,7 @@ io.on("connection", (socket) => {
     const originY = entry.y - ny * stageH;
 
     moveAbsolute(nx, ny);
-    portalSocketId = socket.id;
+    portalSession = { socketId: socket.id, originX, originY, stageW, stageH };
     socket.emit("portal:state", { active: true });
 
     let lastNx = -1;
@@ -134,16 +174,6 @@ io.on("connection", (socket) => {
       const pos = getCursorPos();
       const curNx = (pos.x - bounds.x) / Math.max(1, bounds.w - 1);
       const curNy = (pos.y - bounds.y) / Math.max(1, bounds.h - 1);
-
-      if (isKeyDown(VK_F2)) {
-        stopPortal(io, false);
-        setCursorPos(
-          Math.round(originX + clamp01(curNx) * stageW),
-          Math.round(originY + clamp01(curNy) * stageH),
-        );
-        socket.emit("portal:state", { active: false });
-        return;
-      }
 
       if (
         pos.x < bounds.x ||
@@ -165,7 +195,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("portal:exit", () => {
-    if (portalSocketId === socket.id) stopPortal(io);
+    if (portalSession?.socketId === socket.id) stopPortal(io);
   });
 
   socket.on("obs:set-fps", async (payload: { fps?: unknown }) => {
@@ -181,7 +211,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
-    if (portalSocketId === socket.id) stopPortal(io);
+    if (portalSession?.socketId === socket.id) stopPortal(io);
     console.log(`[socket] disconnected: ${socket.id}`);
   });
 });

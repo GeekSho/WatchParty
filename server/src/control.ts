@@ -141,6 +141,40 @@ export function setCursorPos(x: number, y: number): void {
   SetCursorPos(x, y);
 }
 
+export function getPrimaryBounds(): Bounds {
+  let primary: Bounds | null = null;
+
+  EnumDisplayMonitors(
+    null,
+    null,
+    (hMonitor: unknown) => {
+      const info: MonitorInfo = {
+        cbSize: MONITORINFO_SIZE,
+        rcMonitor: { left: 0, top: 0, right: 0, bottom: 0 },
+        rcWork: { left: 0, top: 0, right: 0, bottom: 0 },
+        dwFlags: 0,
+      };
+      if (!GetMonitorInfoA(hMonitor, info)) return 1;
+      const bounds = rectToBounds(info.rcMonitor);
+      if (bounds.x === 0 && bounds.y === 0) {
+        primary = bounds;
+        return 0;
+      }
+      return 1;
+    },
+    0,
+  );
+
+  if (primary) return primary;
+
+  return {
+    x: 0,
+    y: 0,
+    w: Math.max(1, GetSystemMetrics(0) as number),
+    h: Math.max(1, GetSystemMetrics(1) as number),
+  };
+}
+
 export function getTargetBounds(): Bounds {
   const envX = Number(process.env.MONITOR_X);
   const envY = Number(process.env.MONITOR_Y);
@@ -263,97 +297,114 @@ function typeText(text: string): void {
   }
 }
 
+let activeHostId: string | null = null;
 let activeControllerId: string | null = null;
+let activePendingRequestId: string | null = null;
 
 export function getControllerId(): string | null {
   return activeControllerId;
 }
 
-export function registerControlHandlers(io: Server): void {
-  let hostId: string | null = null;
-  let controllerId: string | null = null;
-  let pendingRequestId: string | null = null;
+export function reclaimControl(io: Server): void {
+  activeControllerId = activeHostId;
+  activePendingRequestId = null;
+  io.emit("control:state", {
+    hostId: activeHostId,
+    controllerId: activeControllerId,
+    pendingRequestId: activePendingRequestId,
+  });
+}
 
+export function registerControlHandlers(io: Server): void {
   const emitState = () => {
-    activeControllerId = controllerId;
-    io.emit("control:state", { hostId, controllerId, pendingRequestId });
+    io.emit("control:state", {
+      hostId: activeHostId,
+      controllerId: activeControllerId,
+      pendingRequestId: activePendingRequestId,
+    });
   };
 
   io.on("connection", (socket) => {
     socket.on("role:register", (payload: { role?: string }) => {
       if (payload?.role !== "host" && payload?.role !== "guest") return;
       if (payload.role === "host") {
-        hostId = socket.id;
-        if (!controllerId) controllerId = socket.id;
+        activeHostId = socket.id;
+        if (!activeControllerId) activeControllerId = socket.id;
       }
       emitState();
     });
 
     socket.on("control:request", () => {
-      if (socket.id === controllerId) return;
-      pendingRequestId = socket.id;
+      if (socket.id === activeControllerId) return;
+      activePendingRequestId = socket.id;
       emitState();
     });
 
     socket.on("control:respond", (payload: { accept?: boolean }) => {
-      if (socket.id !== controllerId && socket.id !== hostId) return;
-      if (payload?.accept && pendingRequestId) {
-        controllerId = pendingRequestId;
+      if (socket.id !== activeControllerId && socket.id !== activeHostId) return;
+      if (payload?.accept && activePendingRequestId) {
+        activeControllerId = activePendingRequestId;
       }
-      pendingRequestId = null;
+      activePendingRequestId = null;
       emitState();
     });
 
     socket.on("control:takeback", () => {
-      if (socket.id !== hostId) return;
-      controllerId = hostId;
-      pendingRequestId = null;
+      if (socket.id !== activeHostId) return;
+      activeControllerId = activeHostId;
+      activePendingRequestId = null;
       emitState();
     });
 
-    socket.on("input:move", (p: { nx: number; ny: number }) => {
-      if (socket.id !== controllerId) return;
-      moveAbsolute(p.nx, p.ny);
+    socket.on("input:move", (p: { nx?: number; ny?: number; dx?: number; dy?: number }) => {
+      if (socket.id !== activeControllerId) return;
+      if (typeof p?.dx === "number" && typeof p?.dy === "number") {
+        moveRelative(p.dx, p.dy);
+        return;
+      }
+      if (typeof p?.nx === "number" && typeof p?.ny === "number") {
+        moveAbsolute(p.nx, p.ny);
+      }
     });
 
     socket.on("input:delta", (p: { dx: number; dy: number }) => {
-      if (socket.id !== controllerId) return;
+      if (socket.id !== activeControllerId) return;
       moveRelative(p.dx, p.dy);
     });
 
     socket.on("input:click", (p: { button: MouseButton; action: MouseAction }) => {
-      if (socket.id !== controllerId) return;
+      if (socket.id !== activeControllerId) return;
       mouseClick(p.button, p.action);
     });
 
     socket.on("input:scroll", (p: { deltaY: number }) => {
-      if (socket.id !== controllerId) return;
+      if (socket.id !== activeControllerId) return;
       mouseScroll(p.deltaY);
     });
 
     socket.on("input:key", (p: { vk: number }) => {
-      if (socket.id !== controllerId) return;
+      if (socket.id !== activeControllerId) return;
       sendKey(p.vk);
     });
 
     socket.on("input:text", (p: { text?: unknown }) => {
-      if (socket.id !== controllerId) return;
+      if (socket.id !== activeControllerId) return;
       if (typeof p?.text !== "string" || !p.text) return;
       typeText(p.text.slice(0, MAX_TEXT_LEN));
     });
 
     socket.on("disconnect", () => {
       let changed = false;
-      if (hostId === socket.id) {
-        hostId = null;
+      if (activeHostId === socket.id) {
+        activeHostId = null;
         changed = true;
       }
-      if (controllerId === socket.id) {
-        controllerId = hostId;
+      if (activeControllerId === socket.id) {
+        activeControllerId = activeHostId;
         changed = true;
       }
-      if (pendingRequestId === socket.id) {
-        pendingRequestId = null;
+      if (activePendingRequestId === socket.id) {
+        activePendingRequestId = null;
         changed = true;
       }
       if (changed) emitState();

@@ -25,10 +25,36 @@ function resolveInitialRole(email?: string): Role {
   return email === import.meta.env.VITE_HOST_EMAIL ? "host" : "guest";
 }
 
+function syncRoomUrl(roomId: string | null): void {
+  const next = roomId
+    ? `${window.location.pathname}?room=${encodeURIComponent(roomId)}`
+    : window.location.pathname;
+  if (`${window.location.pathname}${window.location.search}` !== next) {
+    window.history.replaceState(null, "", next);
+  }
+}
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState(
+    () => window.matchMedia("(min-width: 768px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return isDesktop;
+}
+
 export default function App() {
+  const isDesktop = useIsDesktop();
   const [session, setSession] = useState<Session | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const [pendingRoomId, setPendingRoomId] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("room"),
+  );
 
   const [role, setRole] = useState<Role>(() => resolveInitialRole());
   const [connected, setConnected] = useState(socket.connected);
@@ -36,7 +62,7 @@ export default function App() {
   const [controlState, setControlState] = useState<ControlState>(INITIAL_CONTROL);
   const [fps, setFps] = useState<FpsMode>(60);
   const [fpsSwitching, setFpsSwitching] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobileTab>("trackpad");
+  const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
   const [reconnectSignal, setReconnectSignal] = useState(0);
   const [virtualCursor, setVirtualCursor] = useState({ nx: 0.5, ny: 0.5 });
   const [chatReady, setChatReady] = useState(false);
@@ -57,11 +83,37 @@ export default function App() {
         setRole(resolveInitialRole(nextSession.user.email));
       } else {
         setActiveRoom(null);
+        setPendingRoomId(null);
+        syncRoomUrl(null);
       }
     });
 
     return () => listener.subscription.unsubscribe();
   }, []);
+
+  const userId = session?.user.id ?? null;
+
+  useEffect(() => {
+    if (!userId || !pendingRoomId) return;
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await supabase
+        .from("rooms")
+        .select("*")
+        .eq("id", pendingRoomId)
+        .single();
+      if (cancelled) return;
+      if (!error && data) {
+        setActiveRoom(data as Room);
+      } else {
+        syncRoomUrl(null);
+      }
+      setPendingRoomId(null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, pendingRoomId]);
 
   const activeRoomId = activeRoom?.id ?? null;
 
@@ -112,7 +164,8 @@ export default function App() {
             prev.id === next.id &&
             prev.name === next.name &&
             prev.is_live === next.is_live &&
-            prev.whep_url === next.whep_url
+            prev.whep_url === next.whep_url &&
+            prev.session_started_at === next.session_started_at
               ? prev
               : next,
           );
@@ -169,18 +222,38 @@ export default function App() {
     window.setTimeout(() => setFpsSwitching(false), 6000);
   };
 
+  const handleSelectRoom = (room: Room) => {
+    setPendingRoomId(null);
+    setActiveRoom(room);
+    syncRoomUrl(room.id);
+  };
+
+  const handleBack = () => {
+    setPendingRoomId(null);
+    setActiveRoom(null);
+    syncRoomUrl(null);
+  };
+
   const handleToggleLive = async (live: boolean) => {
     if (!activeRoom) return;
+    const now = new Date().toISOString();
+    const updates = live
+      ? {
+          is_live: true,
+          last_active_at: now,
+          session_started_at: activeRoom.session_started_at ?? now,
+        }
+      : { is_live: false };
     const { data, error } = await supabase
       .from("rooms")
-      .update({ is_live: live })
+      .update(updates)
       .eq("id", activeRoom.id)
       .select("*")
       .single();
     if (!error && data) setActiveRoom(data as Room);
   };
 
-  if (authLoading) {
+  if (authLoading || (session && pendingRoomId !== null)) {
     return (
       <div className="flex h-dvh items-center justify-center bg-bg text-xs text-muted">
         Loading...
@@ -194,7 +267,7 @@ export default function App() {
     return (
       <HomePage
         userEmail={session.user.email ?? ""}
-        onSelectRoom={setActiveRoom}
+        onSelectRoom={handleSelectRoom}
       />
     );
   }
@@ -216,7 +289,7 @@ export default function App() {
     <div className="flex h-dvh flex-col overflow-hidden bg-bg text-ink">
       <TopBar
         roomName={activeRoom.name}
-        onBack={() => setActiveRoom(null)}
+        onBack={handleBack}
         onSignOut={() => void supabase.auth.signOut()}
         role={role}
         onRoleChange={handleRoleChange}
@@ -234,7 +307,7 @@ export default function App() {
         onReconnectStream={() => setReconnectSignal((prev) => prev + 1)}
       />
 
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex min-h-0 shrink-0 flex-col md:flex-1 md:flex-row">
         <StreamStage
           room={activeRoom}
           onToggleLive={(live) => void handleToggleLive(live)}
@@ -245,9 +318,11 @@ export default function App() {
           reconnectSignal={reconnectSignal}
         />
 
-        <aside className="hidden shrink-0 border-l border-border bg-surface md:flex md:w-80 md:flex-col lg:w-96">
-          {chatNode}
-        </aside>
+        {isDesktop && (
+          <aside className="hidden shrink-0 border-l border-border bg-surface md:flex md:w-80 md:flex-col lg:w-96">
+            {chatNode}
+          </aside>
+        )}
       </div>
 
       <div className="grid shrink-0 grid-cols-2 border-y border-border bg-surface md:hidden">
@@ -274,17 +349,19 @@ export default function App() {
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col md:hidden">
-        {mobileTab === "trackpad" ? (
-          <Trackpad
-            isController={isController}
-            cursor={virtualCursor}
-            onCursorChange={setVirtualCursor}
-          />
-        ) : (
-          chatNode
-        )}
-      </div>
+      {!isDesktop && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:hidden">
+          {mobileTab === "trackpad" ? (
+            <Trackpad
+              isController={isController}
+              cursor={virtualCursor}
+              onCursorChange={setVirtualCursor}
+            />
+          ) : (
+            chatNode
+          )}
+        </div>
+      )}
     </div>
   );
 }
