@@ -49,7 +49,10 @@ export default function App() {
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
+      setSession((prev) => {
+        if (nextSession?.user.id === prev?.user.id) return prev;
+        return nextSession;
+      });
       if (nextSession) {
         setRole(resolveInitialRole(nextSession.user.email));
       } else {
@@ -102,7 +105,18 @@ export default function App() {
           table: "rooms",
           filter: `id=eq.${activeRoomId}`,
         },
-        (payload) => setActiveRoom(payload.new as Room),
+        (payload) => {
+          const next = payload.new as Room;
+          setActiveRoom((prev) =>
+            prev &&
+            prev.id === next.id &&
+            prev.name === next.name &&
+            prev.is_live === next.is_live &&
+            prev.whep_url === next.whep_url
+              ? prev
+              : next,
+          );
+        },
       )
       .subscribe();
 

@@ -116,9 +116,11 @@ export function StreamStage({
   const [portalActive, setPortalActive] = useState(false);
   const [portalPos, setPortalPos] = useState<{ nx: number; ny: number } | null>(null);
 
+  const roomId = room.id;
+  const isLive = room.is_live;
   const whepUrl = room.whep_url || WHEP_URL;
   const canForwardInput = isController && role === "guest";
-  const canEnterPortal = isController && role === "host" && room.is_live && !portalActive;
+  const canEnterPortal = isController && role === "host" && isLive && !portalActive;
 
   useEffect(() => {
     if (!room.is_live) {
@@ -181,18 +183,7 @@ export function StreamStage({
   }, [fps, room.is_live]);
 
   useEffect(() => {
-    if (!room.is_live) return;
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        setAttempt((prev) => prev + 1);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [room.is_live]);
-
-  useEffect(() => {
-    if (!room.is_live) {
+    if (!isLive) {
       teardown();
       return;
     }
@@ -274,7 +265,7 @@ export function StreamStage({
       cancelled = true;
       teardown();
     };
-  }, [attempt, reconnectSignal, room.is_live, teardown, whepUrl]);
+  }, [attempt, reconnectSignal, roomId, isLive, teardown, whepUrl]);
 
   useEffect(() => {
     const video = videoRef.current;
