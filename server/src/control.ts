@@ -305,6 +305,21 @@ export function getControllerId(): string | null {
   return activeControllerId;
 }
 
+function getNormalizedTargetCursor(): { nx: number; ny: number } {
+  const bounds = getTargetBounds();
+  const pos = getCursorPos();
+  const inside =
+    pos.x >= bounds.x &&
+    pos.x < bounds.x + bounds.w &&
+    pos.y >= bounds.y &&
+    pos.y < bounds.y + bounds.h;
+  if (!inside) return { nx: 0.5, ny: 0.5 };
+  return {
+    nx: clamp((pos.x - bounds.x) / Math.max(1, bounds.w - 1), 0, 1),
+    ny: clamp((pos.y - bounds.y) / Math.max(1, bounds.h - 1), 0, 1),
+  };
+}
+
 export function reclaimControl(io: Server): void {
   activeControllerId = activeHostId;
   activePendingRequestId = null;
@@ -312,6 +327,7 @@ export function reclaimControl(io: Server): void {
     hostId: activeHostId,
     controllerId: activeControllerId,
     pendingRequestId: activePendingRequestId,
+    cursor: getNormalizedTargetCursor(),
   });
 }
 
@@ -321,6 +337,7 @@ export function registerControlHandlers(io: Server): void {
       hostId: activeHostId,
       controllerId: activeControllerId,
       pendingRequestId: activePendingRequestId,
+      cursor: getNormalizedTargetCursor(),
     });
   };
 
@@ -358,12 +375,12 @@ export function registerControlHandlers(io: Server): void {
 
     socket.on("input:move", (p: { nx?: number; ny?: number; dx?: number; dy?: number }) => {
       if (socket.id !== activeControllerId) return;
-      if (typeof p?.dx === "number" && typeof p?.dy === "number") {
-        moveRelative(p.dx, p.dy);
+      if (typeof p?.nx === "number" && typeof p?.ny === "number") {
+        moveAbsolute(clamp(p.nx, 0, 1), clamp(p.ny, 0, 1));
         return;
       }
-      if (typeof p?.nx === "number" && typeof p?.ny === "number") {
-        moveAbsolute(p.nx, p.ny);
+      if (typeof p?.dx === "number" && typeof p?.dy === "number") {
+        moveRelative(p.dx, p.dy);
       }
     });
 
@@ -372,10 +389,16 @@ export function registerControlHandlers(io: Server): void {
       moveRelative(p.dx, p.dy);
     });
 
-    socket.on("input:click", (p: { button: MouseButton; action: MouseAction }) => {
-      if (socket.id !== activeControllerId) return;
-      mouseClick(p.button, p.action);
-    });
+    socket.on(
+      "input:click",
+      (p: { button: MouseButton; action?: MouseAction; nx?: number; ny?: number }) => {
+        if (socket.id !== activeControllerId) return;
+        if (typeof p?.nx === "number" && typeof p?.ny === "number") {
+          moveAbsolute(clamp(p.nx, 0, 1), clamp(p.ny, 0, 1));
+        }
+        mouseClick(p.button, p.action ?? "click");
+      },
+    );
 
     socket.on("input:scroll", (p: { deltaY: number }) => {
       if (socket.id !== activeControllerId) return;

@@ -188,7 +188,21 @@ export default function App() {
       setConnected(false);
       setSocketId(null);
     };
-    const onControlState = (next: ControlState) => setControlState(next);
+    const onControlState = (
+      next: ControlState & { cursor?: { nx: number; ny: number } },
+    ) => {
+      setControlState((prev) => {
+        if (
+          next.cursor &&
+          next.controllerId !== null &&
+          next.controllerId === socket.id &&
+          prev.controllerId !== next.controllerId
+        ) {
+          setVirtualCursor(next.cursor);
+        }
+        return next;
+      });
+    };
     const onObsFps = (next: FpsMode) => {
       setFps(next);
       setFpsSwitching(false);

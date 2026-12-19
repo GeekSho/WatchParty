@@ -333,8 +333,6 @@ export function StreamStage({
 
   const statusLabel =
     status === "connecting" ? "Connecting stream..." : "Stream offline — retrying";
-  const cursorX = videoBox.left + virtualCursor.nx * videoBox.width;
-  const cursorY = videoBox.top + virtualCursor.ny * videoBox.height;
 
   if (!room.is_live) {
     return (
@@ -407,23 +405,36 @@ export function StreamStage({
       )}
 
       {isController && videoBox.width > 0 && (
-        <svg
-          aria-hidden="true"
-          width="20"
-          height="20"
-          viewBox="0 0 20 20"
-          overflow="visible"
-          style={{ transform: `translate3d(${cursorX}px, ${cursorY}px, 0)` }}
-          className="pointer-events-none absolute top-0 left-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)] md:hidden"
+        <div
+          style={{
+            left: videoBox.left,
+            top: videoBox.top,
+            width: videoBox.width,
+            height: videoBox.height,
+          }}
+          className="pointer-events-none absolute md:hidden"
         >
-          <path
-            d="M0 0 L0 15 L4.2 11.2 L7.1 17.2 L9.3 16.1 L6.4 10.2 L12 10.2 Z"
-            fill="#f2f1ec"
-            stroke="#111110"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-        </svg>
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 20 20"
+            overflow="visible"
+            style={{
+              left: `${virtualCursor.nx * 100}%`,
+              top: `${virtualCursor.ny * 100}%`,
+            }}
+            className="absolute drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
+          >
+            <path
+              d="M0 0 L0 15 L4.2 11.2 L7.1 17.2 L9.3 16.1 L6.4 10.2 L12 10.2 Z"
+              fill="#f2f1ec"
+              stroke="#111110"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
       )}
 
       {status !== "live" && (

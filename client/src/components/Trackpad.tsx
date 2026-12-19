@@ -15,6 +15,7 @@ interface TrackpadProps {
 
 const SCROLL_STEP = 120;
 const SCROLL_REPEAT_MS = 90;
+const TRACKPAD_SENSITIVITY = 1.4;
 
 function clamp01(value: number): number {
   return Math.min(Math.max(value, 0), 1);
@@ -46,7 +47,6 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
   const startTimeRef = useRef(0);
   const movedRef = useRef(false);
   const cursorRef = useRef<CursorPos>(cursor);
-  const pendingDeltaRef = useRef({ dx: 0, dy: 0 });
   const rafRef = useRef<number | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
   const kbInputRef = useRef<HTMLInputElement>(null);
@@ -58,13 +58,6 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-  };
-
-  const flushDelta = () => {
-    const { dx, dy } = pendingDeltaRef.current;
-    if (dx === 0 && dy === 0) return;
-    pendingDeltaRef.current = { dx: 0, dy: 0 };
-    socket.volatile.emit("input:move", { dx, dy });
   };
 
   const stopScrollRepeat = () => {
@@ -107,18 +100,16 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     lastTouchRef.current = { x: e.clientX, y: e.clientY };
 
     const next: CursorPos = {
-      nx: clamp01(cursorRef.current.nx + (dx / Math.max(1, rect.width)) * 1.2),
-      ny: clamp01(cursorRef.current.ny + (dy / Math.max(1, rect.height)) * 1.2),
+      nx: clamp01(cursorRef.current.nx + (dx / Math.max(1, rect.width)) * TRACKPAD_SENSITIVITY),
+      ny: clamp01(cursorRef.current.ny + (dy / Math.max(1, rect.height)) * TRACKPAD_SENSITIVITY),
     };
     cursorRef.current = next;
     onCursorChange(next);
 
-    pendingDeltaRef.current.dx += dx;
-    pendingDeltaRef.current.dy += dy;
     if (rafRef.current === null) {
       rafRef.current = window.requestAnimationFrame(() => {
         rafRef.current = null;
-        flushDelta();
+        socket.volatile.emit("input:move", cursorRef.current);
       });
     }
   };
@@ -127,11 +118,11 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     if (!isController) return;
     cancelMoveRaf();
     const elapsed = performance.now() - startTimeRef.current;
+    const { nx, ny } = cursorRef.current;
     if (!movedRef.current && elapsed < 220) {
-      pendingDeltaRef.current = { dx: 0, dy: 0 };
-      socket.emit("input:click", { button: "left", action: "click" });
+      socket.emit("input:click", { button: "left", action: "click", nx, ny });
     } else if (movedRef.current) {
-      flushDelta();
+      socket.emit("input:move", { nx, ny });
     }
     lastTouchRef.current = null;
   };
@@ -214,7 +205,14 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
           type="button"
           disabled={!isController}
           aria-label="Left click"
-          onClick={() => socket.emit("input:click", { button: "left", action: "click" })}
+          onClick={() =>
+            socket.emit("input:click", {
+              button: "left",
+              action: "click",
+              nx: cursorRef.current.nx,
+              ny: cursorRef.current.ny,
+            })
+          }
           className="col-span-2 flex items-center justify-center rounded-lg bg-accent text-bg hover:opacity-90 disabled:opacity-40"
         >
           <MouseButtonIcon side="left" />
@@ -224,7 +222,14 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
           type="button"
           disabled={!isController}
           aria-label="Right click"
-          onClick={() => socket.emit("input:click", { button: "right", action: "click" })}
+          onClick={() =>
+            socket.emit("input:click", {
+              button: "right",
+              action: "click",
+              nx: cursorRef.current.nx,
+              ny: cursorRef.current.ny,
+            })
+          }
           className="col-span-1 flex items-center justify-center rounded-lg border border-border bg-surface text-ink hover:border-accent disabled:opacity-40"
         >
           <MouseButtonIcon side="right" />
