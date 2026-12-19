@@ -20,6 +20,7 @@ interface TopBarProps {
   onRespondControl: (accept: boolean) => void;
   onTakeBack: () => void;
   onReconnectStream: () => void;
+  onOpenRoomSettings: () => void;
 }
 
 const ROLE_OPTIONS: Role[] = ["host", "guest"];
@@ -43,6 +44,7 @@ export function TopBar({
   onRespondControl,
   onTakeBack,
   onReconnectStream,
+  onOpenRoomSettings,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -153,6 +155,18 @@ export function TopBar({
 
           {menuOpen && (
             <div className="absolute top-full right-0 z-40 mt-2 w-48 space-y-2.5 rounded-lg border border-border bg-surface p-2.5 shadow-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenRoomSettings();
+                }}
+                className="flex w-full items-center justify-center gap-1.5 rounded border border-border bg-bg py-1.5 text-ink transition-colors hover:border-accent"
+              >
+                <Settings className="h-3.5 w-3.5" />
+                <span>Room Settings</span>
+              </button>
+
               <div className="space-y-1">
                 <span className="text-[11px] font-medium text-muted">Role</span>
                 <div className="grid grid-cols-2 overflow-hidden rounded border border-border bg-bg">

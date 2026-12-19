@@ -4,12 +4,22 @@ import { Keyboard, MessageSquare } from "lucide-react";
 import { AuthGate } from "./components/AuthGate";
 import { ChatPanel } from "./components/ChatPanel";
 import { HomePage } from "./components/HomePage";
+import { RoomSettingsModal } from "./components/RoomSettingsModal";
 import { StreamStage } from "./components/StreamStage";
 import { TopBar } from "./components/TopBar";
 import { Trackpad } from "./components/Trackpad";
 import { socket } from "./lib/socket";
 import { supabase } from "./lib/supabase";
-import type { ControlState, FpsMode, Role, Room } from "./types";
+import type { ControlState, FpsMode, Profile, Role, Room } from "./types";
+
+function indexProfiles(rows: Profile[]): Record<string, Profile> {
+  const map: Record<string, Profile> = {};
+  for (const row of rows) {
+    map[row.id] = row;
+    if (row.email) map[row.email] = row;
+  }
+  return map;
+}
 
 type MobileTab = "chat" | "trackpad";
 
@@ -66,6 +76,8 @@ export default function App() {
   const [reconnectSignal, setReconnectSignal] = useState(0);
   const [virtualCursor, setVirtualCursor] = useState({ nx: 0.5, ny: 0.5 });
   const [chatReady, setChatReady] = useState(false);
+  const [profiles, setProfiles] = useState<Record<string, Profile>>({});
+  const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -92,6 +104,23 @@ export default function App() {
   }, []);
 
   const userId = session?.user.id ?? null;
+
+  useEffect(() => {
+    if (!userId) {
+      setProfiles({});
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      const { data } = await supabase
+        .from("profiles")
+        .select("id,email,username,avatar_url");
+      if (!cancelled && data) setProfiles(indexProfiles(data as Profile[]));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [userId]);
 
   useEffect(() => {
     if (!userId || !pendingRoomId) return;
@@ -165,6 +194,8 @@ export default function App() {
             prev.name === next.name &&
             prev.is_live === next.is_live &&
             prev.whep_url === next.whep_url &&
+            prev.cover_url === next.cover_url &&
+            prev.created_by === next.created_by &&
             prev.session_started_at === next.session_started_at
               ? prev
               : next,
@@ -267,6 +298,14 @@ export default function App() {
     if (!error && data) setActiveRoom(data as Room);
   };
 
+  const handleProfileSaved = (saved: Profile) => {
+    setProfiles((prev) => ({
+      ...prev,
+      [saved.id]: saved,
+      ...(saved.email ? { [saved.email]: saved } : {}),
+    }));
+  };
+
   if (authLoading || (session && pendingRoomId !== null)) {
     return (
       <div className="flex h-dvh items-center justify-center bg-bg text-xs text-muted">
@@ -277,10 +316,15 @@ export default function App() {
 
   if (!session) return <AuthGate />;
 
+  const currentProfile = profiles[session.user.id] ?? null;
+
   if (!activeRoom) {
     return (
       <HomePage
+        userId={session.user.id}
         userEmail={session.user.email ?? ""}
+        profile={currentProfile}
+        onProfileSaved={handleProfileSaved}
         onSelectRoom={handleSelectRoom}
       />
     );
@@ -289,11 +333,14 @@ export default function App() {
   const isHost = socketId !== null && controlState.hostId === socketId;
   const isController = socketId !== null && controlState.controllerId === socketId;
   const isPendingSelf = socketId !== null && controlState.pendingRequestId === socketId;
+  const canEditCover =
+    activeRoom.created_by === session.user.id || (!activeRoom.created_by && role === "host");
   const chatNode = chatReady ? (
     <ChatPanel
       roomId={activeRoom.id}
       senderEmail={session.user.email ?? "user"}
       role={role}
+      profiles={profiles}
     />
   ) : (
     <div className="flex-1 bg-bg" />
@@ -319,6 +366,7 @@ export default function App() {
         onRespondControl={(accept) => socket.emit("control:respond", { accept })}
         onTakeBack={() => socket.emit("control:takeback")}
         onReconnectStream={() => setReconnectSignal((prev) => prev + 1)}
+        onOpenRoomSettings={() => setRoomSettingsOpen(true)}
       />
 
       <div className="flex min-h-0 shrink-0 flex-col md:flex-1 md:flex-row">
@@ -375,6 +423,15 @@ export default function App() {
             chatNode
           )}
         </div>
+      )}
+
+      {roomSettingsOpen && (
+        <RoomSettingsModal
+          room={activeRoom}
+          canEditCover={canEditCover}
+          onUpdated={setActiveRoom}
+          onClose={() => setRoomSettingsOpen(false)}
+        />
       )}
     </div>
   );

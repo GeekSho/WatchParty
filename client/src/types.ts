@@ -8,12 +8,21 @@ export interface ControlState {
   pendingRequestId: string | null;
 }
 
+export interface Profile {
+  id: string;
+  email: string | null;
+  username: string | null;
+  avatar_url: string | null;
+}
+
 export interface Room {
   id: string;
   name: string;
   is_live: boolean;
   control_url: string | null;
   whep_url: string | null;
+  cover_url: string | null;
+  created_by: string | null;
   created_at: string;
   last_active_at: string;
   session_started_at: string | null;

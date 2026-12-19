@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Send, Smile } from "lucide-react";
 import { supabase } from "../lib/supabase";
-import type { ChatMessage, Role } from "../types";
+import type { ChatMessage, Profile, Role } from "../types";
 import { MediaPicker } from "./MediaPicker";
 
 interface ChatPanelProps {
   roomId: string;
   senderEmail: string;
   role: Role;
+  profiles: Record<string, Profile>;
+}
+
+function resolveProfile(profiles: Record<string, Profile>, sender: string): Profile | undefined {
+  if (profiles[sender]) return profiles[sender];
+  return Object.values(profiles).find(
+    (p) => p.username === sender || p.email?.split("@")[0] === sender,
+  );
 }
 
 function formatTime(iso: string): string {
@@ -40,7 +48,7 @@ function renderMessageBody(message: ChatMessage) {
   return <p className="whitespace-pre-wrap break-words text-xs text-ink">{message.content}</p>;
 }
 
-export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
+export function ChatPanel({ roomId, senderEmail, role, profiles }: ChatPanelProps) {
   const sender = senderEmail.split("@")[0] || "user";
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
@@ -132,6 +140,9 @@ export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
         {messages.map((message) => {
           const isOwn = message.sender === sender;
           const isSticker = message.type === "sticker";
+          const senderProfile = resolveProfile(profiles, message.sender);
+          const displayName = senderProfile?.username || message.sender;
+          const avatarUrl = senderProfile?.avatar_url;
           const bubbleClass = isOwn
             ? "border border-accent/30 bg-accent/15"
             : "border border-border bg-surface";
@@ -139,20 +150,29 @@ export function ChatPanel({ roomId, senderEmail, role }: ChatPanelProps) {
           return (
             <div
               key={message.id}
-              className={`flex flex-col gap-0.5 ${isOwn ? "items-end" : "items-start"}`}
+              className={`flex items-end gap-2 ${isOwn ? "flex-row-reverse" : "flex-row"}`}
             >
-              <div className="flex items-center gap-1.5 px-1 text-[10px] text-muted">
-                <span>{message.sender}</span>
-                <span>{formatTime(message.created_at)}</span>
-              </div>
-              <div
-                className={
-                  isSticker
-                    ? "max-w-[85%]"
-                    : `max-w-[85%] rounded-lg px-2.5 py-1.5 ${bubbleClass}`
-                }
-              >
-                {renderMessageBody(message)}
+              {avatarUrl && (
+                <img
+                  src={avatarUrl}
+                  alt={displayName}
+                  className="h-6 w-6 shrink-0 rounded-full border border-border object-cover"
+                />
+              )}
+              <div className={`flex min-w-0 flex-1 flex-col gap-0.5 ${isOwn ? "items-end" : "items-start"}`}>
+                <div className="flex items-center gap-1.5 px-1 text-[10px] text-muted">
+                  <span>{displayName}</span>
+                  <span>{formatTime(message.created_at)}</span>
+                </div>
+                <div
+                  className={
+                    isSticker
+                      ? "max-w-[85%]"
+                      : `max-w-[85%] rounded-lg px-2.5 py-1.5 ${bubbleClass}`
+                  }
+                >
+                  {renderMessageBody(message)}
+                </div>
               </div>
             </div>
           );

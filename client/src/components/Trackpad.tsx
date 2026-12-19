@@ -15,7 +15,7 @@ interface TrackpadProps {
 
 const SCROLL_STEP = 120;
 const SCROLL_REPEAT_MS = 90;
-const TRACKPAD_SENSITIVITY = 1.4;
+const TRACKPAD_SENSITIVITY = 0.85;
 
 function clamp01(value: number): number {
   return Math.min(Math.max(value, 0), 1);
