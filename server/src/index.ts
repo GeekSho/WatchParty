@@ -5,6 +5,7 @@ import cors from "cors";
 import { Server } from "socket.io";
 import { connectObs, isObsConnected, setFps } from "./obs.js";
 import { registerControlHandlers } from "./control.js";
+import { registerChatHandlers, registerChatRoutes } from "./chat.js";
 
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || "http://localhost:5173")
   .split(",")
@@ -21,6 +22,8 @@ const io = new Server(httpServer, {
 });
 
 registerControlHandlers(io);
+registerChatHandlers(io);
+registerChatRoutes(app);
 
 function isValidFps(value: unknown): value is 30 | 60 {
   return value === 30 || value === 60;
