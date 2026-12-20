@@ -81,7 +81,7 @@ export function AuthGate() {
       />
 
       <header
-        className="flero-enter relative z-10 flex h-20 shrink-0 items-center justify-between border-b border-border-hairline px-8 lg:px-12"
+        className="flero-form-in relative z-10 flex h-20 shrink-0 items-center justify-between border-b border-border-hairline px-8 lg:px-12"
         style={{ animationDelay: "0ms" }}
       >
         <div className="rounded-lg border border-transparent transition-colors duration-200 hover:border-champagne/40">
@@ -104,9 +104,10 @@ export function AuthGate() {
 
           <form
             onSubmit={(e) => void handleSubmit(e)}
-            className="mx-auto w-full max-w-[420px] lg:mx-0 lg:justify-self-end lg:mr-20"
+            style={{ animationDelay: "60ms" }}
+            className="flero-form-in mx-auto w-full max-w-[420px] lg:mx-0 lg:justify-self-end lg:mr-20"
           >
-            <div className="flero-enter" style={{ animationDelay: "120ms" }}>
+            <div>
               <p className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.22em] text-champagne">
                 ROOM ACCESS
               </p>
@@ -119,7 +120,7 @@ export function AuthGate() {
             </div>
 
             <div className="space-y-6">
-              <div className="flero-enter" style={{ animationDelay: "175ms" }}>
+              <div>
                 <label htmlFor="auth-email" className={LABEL_CLASS}>
                   EMAIL
                 </label>
@@ -135,7 +136,7 @@ export function AuthGate() {
                 />
               </div>
 
-              <div className="flero-enter" style={{ animationDelay: "230ms" }}>
+              <div>
                 <label htmlFor="auth-password" className={LABEL_CLASS}>
                   PASSWORD
                 </label>
@@ -171,16 +172,12 @@ export function AuthGate() {
             <button
               type="submit"
               disabled={submitting}
-              style={{ animationDelay: "285ms" }}
-              className="flero-enter flero-btn-sheen mt-7 h-[52px] w-full cursor-pointer rounded-xl bg-alabaster text-base font-semibold text-bg-base transition-all duration-200 hover:bg-alabaster-hover active:scale-[0.985] disabled:opacity-50"
+              className="flero-btn-sheen mt-7 h-[52px] w-full cursor-pointer rounded-xl bg-alabaster text-base font-semibold text-bg-base transition-all duration-200 hover:bg-alabaster-hover active:scale-[0.985] disabled:opacity-50"
             >
               {submitting ? "Signing in..." : "Enter Room"}
             </button>
 
-            <p
-              style={{ animationDelay: "330ms" }}
-              className="flero-enter mt-5 text-center font-mono text-xs uppercase tracking-[0.2em] text-text-muted"
-            >
+            <p className="mt-5 text-center font-mono text-xs uppercase tracking-[0.2em] text-text-muted">
               INVITE ONLY
             </p>
           </form>
