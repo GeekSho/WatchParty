@@ -99,6 +99,7 @@ export function HomePage({
   const [profileOpen, setProfileOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const settingsAnchorRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     return () => {
@@ -223,7 +224,7 @@ export function HomePage({
         />
       </div>
 
-      <header className="relative z-10 w-full h-16 shrink-0 border-b border-border-hairline px-6 lg:px-10 flex items-center justify-between">
+      <header className="relative z-30 w-full h-16 shrink-0 border-b border-border-hairline px-6 lg:px-10 flex items-center justify-between">
         <FleroLogo className="[&>span:first-child]:transition-colors [&>span:first-child]:duration-200 hover:[&>span:first-child]:border-border-strong" />
 
         <div className="flex items-center gap-4">
@@ -244,18 +245,31 @@ export function HomePage({
             </span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setProfileOpen(true)}
-            aria-label="Profile settings"
-            className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary transition-colors duration-150 cursor-pointer"
-          >
-            <Settings
-              className="w-[18px] h-[18px]"
-              strokeWidth={1.75}
-              aria-hidden="true"
+          <div ref={settingsAnchorRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setProfileOpen((prev) => !prev)}
+              aria-label="Profile settings"
+              aria-expanded={profileOpen}
+              className="p-1.5 rounded-lg text-text-secondary hover:text-text-primary transition-colors duration-150 cursor-pointer"
+            >
+              <Settings
+                className="w-[18px] h-[18px]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </button>
+
+            <ProfileSettingsModal
+              isOpen={profileOpen}
+              anchorRef={settingsAnchorRef}
+              userId={userId}
+              email={userEmail}
+              profile={profile}
+              onSaved={onProfileSaved}
+              onClose={() => setProfileOpen(false)}
             />
-          </button>
+          </div>
 
           <button
             type="button"
@@ -282,12 +296,12 @@ export function HomePage({
             className="group lg:col-span-8 rounded-2xl bg-bg-surface border border-border-hairline overflow-hidden flex flex-col min-h-0 transition-colors duration-300 hover:border-border-strong flero-card-in"
             style={{ animationDelay: "60ms" }}
           >
-            <div className="relative flex-1 min-h-[220px] lg:min-h-0 w-full bg-[#0d0d10] border-b border-border-hairline overflow-hidden flero-empty-stage">
+            <div className="relative flex-1 min-h-[220px] lg:min-h-0 w-full bg-[#0d0d10] border-b border-border-hairline overflow-hidden">
               {room?.cover_url ? (
                 <img
                   src={room.cover_url}
                   alt={room.name}
-                  className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.015]"
+                  className="w-full h-full object-cover scale-[1.03] opacity-100 transition-transform duration-500 ease-out group-hover:scale-[1.06] motion-reduce:transition-none motion-reduce:group-hover:scale-[1.03]"
                 />
               ) : null}
 
@@ -466,16 +480,6 @@ export function HomePage({
           INVITE ONLY
         </span>
       </footer>
-
-      {profileOpen && (
-        <ProfileSettingsModal
-          userId={userId}
-          email={userEmail}
-          profile={profile}
-          onSaved={onProfileSaved}
-          onClose={() => setProfileOpen(false)}
-        />
-      )}
     </div>
   );
 }
