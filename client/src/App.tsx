@@ -261,7 +261,7 @@ export default function App() {
   };
 
   const handleFpsChange = (nextFps: FpsMode) => {
-    if (nextFps === fps || fpsSwitching) return;
+    if (role !== "host" || nextFps === fps || fpsSwitching) return;
     setFpsSwitching(true);
     socket.emit("obs:set-fps", { fps: nextFps });
     window.setTimeout(() => setFpsSwitching(false), 6000);
@@ -280,7 +280,7 @@ export default function App() {
   };
 
   const handleToggleLive = async (live: boolean) => {
-    if (!activeRoom) return;
+    if (!activeRoom || role !== "host") return;
     if (live) setFps(30);
     const now = new Date().toISOString();
     const updates = live
@@ -334,8 +334,7 @@ export default function App() {
   const isHost = socketId !== null && controlState.hostId === socketId;
   const isController = socketId !== null && controlState.controllerId === socketId;
   const isPendingSelf = socketId !== null && controlState.pendingRequestId === socketId;
-  const canEditCover =
-    activeRoom.created_by === session.user.id || (!activeRoom.created_by && role === "host");
+  const canEditCover = role === "host";
   const chatNode = chatReady ? (
     <ChatPanel
       roomId={activeRoom.id}

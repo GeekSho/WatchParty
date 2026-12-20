@@ -187,26 +187,28 @@ export function TopBar({
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <span className="text-[11px] font-medium text-muted">Frame Rate</span>
-                <div className="grid grid-cols-2 overflow-hidden rounded border border-border bg-bg">
-                  {FPS_OPTIONS.map((option) => (
-                    <button
-                      key={option}
-                      type="button"
-                      disabled={fpsSwitching || !connected}
-                      onClick={() => onFpsChange(option)}
-                      className={`py-1.5 font-mono transition-colors disabled:opacity-50 ${
-                        fps === option
-                          ? "bg-border font-medium text-ink"
-                          : "text-muted hover:text-ink"
-                      }`}
-                    >
-                      {option} FPS
-                    </button>
-                  ))}
+              {role === "host" && (
+                <div className="space-y-1">
+                  <span className="text-[11px] font-medium text-muted">Frame Rate</span>
+                  <div className="grid grid-cols-2 overflow-hidden rounded border border-border bg-bg">
+                    {FPS_OPTIONS.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        disabled={fpsSwitching || !connected}
+                        onClick={() => onFpsChange(option)}
+                        className={`py-1.5 font-mono transition-colors disabled:opacity-50 ${
+                          fps === option
+                            ? "bg-border font-medium text-ink"
+                            : "text-muted hover:text-ink"
+                        }`}
+                      >
+                        {option} FPS
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               <button
                 type="button"
