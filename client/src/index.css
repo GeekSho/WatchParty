@@ -15,7 +15,7 @@
   --color-champagne-dim: rgba(200, 182, 146, 0.14);
   --color-live: #e05246;
   --ease-ui: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
   --font-hand: "Kalam", cursive;
 }
@@ -249,6 +249,32 @@
   }
 }
 
+@keyframes flero-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes flero-check-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .flero-form-in {
   animation: flero-form-in 360ms var(--ease-ui) both;
 }
@@ -319,6 +345,37 @@
   animation: flero-ambient-breathe 12s ease-in-out infinite;
 }
 
+.flero-card-in {
+  animation: flero-card-in 420ms var(--ease-ui) both;
+}
+
+.flero-check-pop {
+  animation: flero-check-pop 240ms var(--ease-ui) both;
+}
+
+.flero-empty-stage {
+  background-color: #0d0d10;
+  background-image: radial-gradient(
+    ellipse 72% 68% at 50% 48%,
+    rgba(28, 28, 33, 0.45) 0%,
+    rgba(13, 13, 16, 0.15) 55%,
+    rgba(7, 7, 9, 0.72) 100%
+  );
+}
+
+.flero-empty-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgba(244, 242, 236, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(244, 242, 236, 0.032) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 68% 64% at 50% 50%, #000 18%, transparent 82%);
+  -webkit-mask-image: radial-gradient(ellipse 68% 64% at 50% 50%, #000 18%, transparent 82%);
+  pointer-events: none;
+}
+
 .flero-btn-sheen {
   position: relative;
   overflow: hidden;
@@ -358,6 +415,8 @@
   .flero-ribbon-sway,
   .flero-badge-float,
   .flero-ambient-breathe,
+  .flero-card-in,
+  .flero-check-pop,
   .flero-btn-sheen::after {
     animation: none !important;
     transition: none !important;
