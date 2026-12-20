@@ -88,7 +88,12 @@ export default function App() {
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession((prev) => {
-        if (nextSession?.user.id === prev?.user.id) return prev;
+        if (
+          nextSession?.user.id === prev?.user.id &&
+          nextSession?.access_token === prev?.access_token
+        ) {
+          return prev;
+        }
         return nextSession;
       });
       if (nextSession) {
@@ -104,6 +109,17 @@ export default function App() {
   }, []);
 
   const userId = session?.user.id ?? null;
+  const accessToken = session?.access_token ?? null;
+
+  useEffect(() => {
+    if (!accessToken) {
+      socket.auth = {};
+      socket.disconnect();
+      return;
+    }
+    socket.auth = { token: accessToken };
+    if (!socket.connected) socket.connect();
+  }, [accessToken]);
 
   useEffect(() => {
     if (!userId) {

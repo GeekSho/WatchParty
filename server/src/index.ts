@@ -17,7 +17,18 @@ import {
 } from "./control.js";
 import { registerChatHandlers, registerChatRoutes } from "./chat.js";
 
+function requireEnv(name: string): string {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`Missing required environment variable: ${name}`);
+  return value;
+}
+
+const SUPABASE_URL = requireEnv("SUPABASE_URL").replace(/\/+$/, "");
+const SUPABASE_PUBLISHABLE_KEY = requireEnv("SUPABASE_PUBLISHABLE_KEY");
+const HOST_EMAIL = requireEnv("HOST_EMAIL").toLowerCase();
+
 const ALLOWED_ORIGIN_LIST = new Set([
+  "https://flero.vercel.app",
   "http://localhost:5173",
   "http://127.0.0.1:5173",
   "https://desktop-8tsq8ur-1.tailbec3dc.ts.net",
@@ -28,9 +39,7 @@ const ALLOWED_ORIGIN_LIST = new Set([
 ]);
 
 function isOriginAllowed(origin: string | undefined): boolean {
-  if (!origin) return true;
-  if (ALLOWED_ORIGIN_LIST.has(origin)) return true;
-  return origin.startsWith("https://") && origin.endsWith(".vercel.app");
+  return !origin || ALLOWED_ORIGIN_LIST.has(origin);
 }
 
 const corsOrigin = (
@@ -47,6 +56,67 @@ app.use(express.json());
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: { origin: corsOrigin },
+});
+
+interface SupabaseUserResponse {
+  id?: unknown;
+  email?: unknown;
+}
+
+const HOST_ONLY_EVENTS = new Set([
+  "portal:enter",
+  "portal:exit",
+  "obs:set-fps",
+  "control:respond",
+  "control:takeback",
+]);
+
+io.use(async (socket, next) => {
+  const token: unknown = socket.handshake.auth?.token;
+  if (typeof token !== "string" || !token.trim()) {
+    next(new Error("unauthorized"));
+    return;
+  }
+
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+      },
+    });
+    if (!res.ok) {
+      next(new Error("unauthorized"));
+      return;
+    }
+
+    const user = (await res.json()) as SupabaseUserResponse;
+    if (typeof user.id !== "string" || !user.id || typeof user.email !== "string" || !user.email) {
+      next(new Error("unauthorized"));
+      return;
+    }
+
+    const email = user.email.toLowerCase();
+    socket.data.userId = user.id;
+    socket.data.email = email;
+    socket.data.role = email === HOST_EMAIL ? "host" : "guest";
+    next();
+  } catch {
+    next(new Error("unauthorized"));
+  }
+});
+
+io.on("connection", (socket) => {
+  socket.use((packet, next) => {
+    const event = packet[0];
+    if (event === "role:register") {
+      packet[1] = { role: socket.data.role };
+      next();
+      return;
+    }
+    if (HOST_ONLY_EVENTS.has(event) && socket.data.role !== "host") return;
+    next();
+  });
 });
 
 registerControlHandlers(io);
@@ -144,6 +214,7 @@ io.on("connection", (socket) => {
   socket.emit("obs:fps", currentFps);
 
   socket.on("portal:enter", (payload: { nx?: unknown; ny?: unknown; stageW?: unknown; stageH?: unknown }) => {
+    if (socket.data.role !== "host") return;
     if (socket.id !== getControllerId()) return;
     const { nx, ny, stageW, stageH } = payload ?? {};
     if (
@@ -199,10 +270,12 @@ io.on("connection", (socket) => {
   });
 
   socket.on("portal:exit", () => {
+    if (socket.data.role !== "host") return;
     if (portalSession?.socketId === socket.id) stopPortal(io);
   });
 
   socket.on("obs:set-fps", async (payload: { fps?: unknown }) => {
+    if (socket.data.role !== "host") return;
     const fps = payload?.fps;
     if (!isValidFps(fps)) return;
     try {
