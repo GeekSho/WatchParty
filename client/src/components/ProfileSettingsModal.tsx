@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from "react";
+import { useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Upload, X } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import type { Profile } from "../types";
@@ -24,6 +24,7 @@ export function ProfileSettingsModal({
   onSaved,
   onClose,
 }: ProfileSettingsModalProps) {
+  const backdropDownRef = useRef(false);
   const [username, setUsername] = useState(profile?.username ?? "");
   const [avatarUrl, setAvatarUrl] = useState<string | null>(profile?.avatar_url ?? null);
   const [uploading, setUploading] = useState(false);
@@ -82,12 +83,17 @@ export function ProfileSettingsModal({
 
   return (
     <div
-      onClick={onClose}
+      onMouseDown={(e) => {
+        backdropDownRef.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (backdropDownRef.current && e.target === e.currentTarget) onClose();
+        backdropDownRef.current = false;
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     >
       <form
         onSubmit={(e) => void handleSave(e)}
-        onClick={(e) => e.stopPropagation()}
         className="w-full max-w-sm space-y-4 rounded-lg border border-border bg-surface p-4 text-ink shadow-xl"
       >
         <div className="flex items-center justify-between">
