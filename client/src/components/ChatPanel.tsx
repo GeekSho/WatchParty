@@ -116,13 +116,19 @@ export function ChatPanel({ roomId, senderEmail, role, profiles }: ChatPanelProp
     if (!trimmed) return;
 
     setSending(true);
-    await supabase.from("messages").insert({
-      room_id: roomId,
-      sender,
-      role,
-      type,
-      content: trimmed,
-    });
+    await Promise.all([
+      supabase.from("messages").insert({
+        room_id: roomId,
+        sender,
+        role,
+        type,
+        content: trimmed,
+      }),
+      supabase
+        .from("rooms")
+        .update({ last_active_at: new Date().toISOString() })
+        .eq("id", roomId),
+    ]);
     setSending(false);
   };
 

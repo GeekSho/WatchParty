@@ -37,15 +37,19 @@ export function HomePage({
   const [profileOpen, setProfileOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  const isLiveWithTimer = Boolean(room?.is_live && room.session_started_at);
+
   useEffect(() => {
+    if (!isLiveWithTimer) return;
+    setNow(Date.now());
     const id = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [isLiveWithTimer]);
 
   useEffect(() => {
     let active = true;
 
-    const loadRoom = async () => {
+    const loadRoom = async (checkStale = false) => {
       const { data, error: fetchError } = await supabase
         .from("rooms")
         .select("*")
@@ -54,20 +58,38 @@ export function HomePage({
       if (!active) return;
       if (fetchError) {
         setError(fetchError.message);
-      } else {
-        setRoom(((data ?? [])[0] as Room | undefined) ?? null);
+        setLoading(false);
+        return;
       }
+
+      let row = ((data ?? [])[0] as Room | undefined) ?? null;
+      if (
+        checkStale &&
+        row &&
+        Date.now() - Date.parse(row.last_active_at) >= IDLE_MS
+      ) {
+        await supabase.rpc("enter_room", { p_room_id: row.id, p_idle_minutes: 5 });
+        const { data: refreshed } = await supabase
+          .from("rooms")
+          .select("*")
+          .eq("id", row.id)
+          .single();
+        if (!active) return;
+        if (refreshed) row = refreshed as Room;
+      }
+
+      setRoom(row);
       setLoading(false);
     };
 
-    void loadRoom();
+    void loadRoom(true);
 
     const channel = supabase
       .channel("rooms-list")
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "rooms" },
-        () => void loadRoom(),
+        () => void loadRoom(false),
       )
       .subscribe();
 
@@ -124,8 +146,8 @@ export function HomePage({
         {loading && <p className="text-xs text-muted">Loading room...</p>}
 
         {!loading && room && (() => {
-          const startedAt = room.session_started_at ? Date.parse(room.session_started_at) : null;
-          const isActive = startedAt !== null && now - Date.parse(room.last_active_at) < IDLE_MS;
+          const startedAt =
+            room.is_live && room.session_started_at ? Date.parse(room.session_started_at) : null;
 
           return (
             <button
@@ -158,7 +180,7 @@ export function HomePage({
                     }`}
                   />
                   {room.is_live ? "LIVE" : "Offline"}
-                  {isActive && (
+                  {startedAt !== null && (
                     <span className="ml-1 inline-flex items-center gap-1 font-mono text-xs tabular-nums text-muted">
                       <Clock className="h-3 w-3" />
                       {formatElapsed(now - startedAt)}

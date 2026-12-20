@@ -145,6 +145,8 @@ export default function App() {
   }, [userId, pendingRoomId]);
 
   const activeRoomId = activeRoom?.id ?? null;
+  const activeRoomLive = activeRoom?.is_live ?? false;
+  const activeRoomLastActive = activeRoom?.last_active_at ?? null;
 
   useEffect(() => {
     if (!activeRoomId) {
@@ -160,18 +162,34 @@ export default function App() {
       if (!cancelled) setChatReady(true);
     })();
 
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoomId]);
+
+  useEffect(() => {
+    if (!activeRoomId || !activeRoomLive) return;
     const heartbeat = window.setInterval(() => {
       void supabase
         .from("rooms")
         .update({ last_active_at: new Date().toISOString() })
         .eq("id", activeRoomId);
     }, 60_000);
+    return () => window.clearInterval(heartbeat);
+  }, [activeRoomId, activeRoomLive]);
 
-    return () => {
-      cancelled = true;
-      window.clearInterval(heartbeat);
+  useEffect(() => {
+    if (!activeRoomId || activeRoomLive || !activeRoomLastActive) return;
+    const checkIdle = () => {
+      if (Date.now() - Date.parse(activeRoomLastActive) < 5 * 60_000) return;
+      void supabase.rpc("enter_room", { p_room_id: activeRoomId, p_idle_minutes: 5 });
+      setPendingRoomId(null);
+      setActiveRoom(null);
+      syncRoomUrl(null);
     };
-  }, [activeRoomId]);
+    const timer = window.setInterval(checkIdle, 30_000);
+    return () => window.clearInterval(timer);
+  }, [activeRoomId, activeRoomLive, activeRoomLastActive]);
 
   useEffect(() => {
     if (!activeRoomId) return;
@@ -284,12 +302,8 @@ export default function App() {
     if (live) setFps(30);
     const now = new Date().toISOString();
     const updates = live
-      ? {
-          is_live: true,
-          last_active_at: now,
-          session_started_at: activeRoom.session_started_at ?? now,
-        }
-      : { is_live: false };
+      ? { is_live: true, session_started_at: now, last_active_at: now }
+      : { is_live: false, session_started_at: null, last_active_at: now };
     const { data, error } = await supabase
       .from("rooms")
       .update(updates)
