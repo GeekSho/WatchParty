@@ -365,14 +365,15 @@ io.on("connection", (socket) => {
     }
 
     const hostUserId = typeof socket.data.userId === "string" ? socket.data.userId : null;
-    const nextState: RoomStreamState = {
-      isLive: true,
-      hostSocketId: socket.id,
-      hostUserId,
-      viewers: new Set(),
-    };
+    const isHostReconnect =
+      current?.isLive === true && hostUserId !== null && current.hostUserId === hostUserId;
+    const nextState: RoomStreamState = isHostReconnect
+      ? { ...current, hostSocketId: socket.id }
+      : { isLive: true, hostSocketId: socket.id, hostUserId, viewers: new Set() };
     roomStreamStates.set(roomId, nextState);
-    console.log(`[webrtc] start-stream socket=${socket.id} room=${roomId}`);
+    console.log(
+      `[webrtc] ${isHostReconnect ? "reconnect" : "start"}-stream socket=${socket.id} room=${roomId}`,
+    );
     if (hostUserId) {
       const streamToken = signStreamToken(hostUserId, roomId);
       if (streamToken) socket.emit("webrtc:stream-token", { roomId, streamToken });

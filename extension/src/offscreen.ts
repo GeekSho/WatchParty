@@ -207,11 +207,26 @@ async function createPeerOffer(viewerSocketId: string): Promise<void> {
   socket.emit("webrtc:offer", { targetSocketId: viewerSocketId, sdp: pc.localDescription });
 }
 
+async function restartPeerIce(viewerSocketId: string, pc: RTCPeerConnection): Promise<void> {
+  if (!socket?.connected || peers.get(viewerSocketId) !== pc) return;
+  pc.restartIce();
+  const offer = await pc.createOffer({ iceRestart: true });
+  if (!socket?.connected || peers.get(viewerSocketId) !== pc) return;
+  await pc.setLocalDescription(offer);
+  socket.emit("webrtc:offer", { targetSocketId: viewerSocketId, sdp: pc.localDescription });
+}
+
 function attachSocketListeners(sock: Socket, roomId: string): void {
   sock.on("connect", () => {
+    if (!activeRoomId || !stream) return;
     sock.emit("room:join", { roomId });
     sock.emit("webrtc:start-stream", { roomId });
     sock.emit("control:host-ready", { roomId, ready: true });
+    for (const [viewerSocketId, pc] of peers.entries()) {
+      if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
+        void restartPeerIce(viewerSocketId, pc).catch(() => {});
+      }
+    }
   });
 
   sock.on("webrtc:stream-state", (payload?: StreamStatePayload) => {
@@ -278,7 +293,8 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
     endAndNotify("stopped");
   });
 
-  sock.on("webrtc:stop-stream", () => {
+  sock.on("webrtc:stop-stream", (payload?: { roomId?: string }) => {
+    if (!activeRoomId || payload?.roomId !== activeRoomId) return;
     endAndNotify("stopped");
   });
 
