@@ -186,7 +186,35 @@ const IDLE_PUBLIC_STATE: PublicStreamState = {
   hostSocketId: null,
   hostUserId: null,
 };
+const HOST_RECONNECT_GRACE_MS = 20_000;
 const roomStreamStates = new Map<string, RoomStreamState>();
+const hostDisconnectTimers = new Map<string, NodeJS.Timeout>();
+
+function clearHostDisconnectTimer(roomId: string): void {
+  const timer = hostDisconnectTimers.get(roomId);
+  if (!timer) return;
+  clearTimeout(timer);
+  hostDisconnectTimers.delete(roomId);
+}
+
+function stopRoomStream(io: Server, roomId: string): void {
+  roomStreamStates.delete(roomId);
+  clearRoomControl(io, roomId);
+  io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
+  io.to(roomId).emit("webrtc:stop-stream", { roomId });
+}
+
+function scheduleHostDisconnect(io: Server, roomId: string, hostSocketId: string): void {
+  clearHostDisconnectTimer(roomId);
+  const timer = setTimeout(() => {
+    hostDisconnectTimers.delete(roomId);
+    const current = getRoomStreamState(roomId);
+    if (current?.isLive && current.hostSocketId === hostSocketId) {
+      stopRoomStream(io, roomId);
+    }
+  }, HOST_RECONNECT_GRACE_MS);
+  hostDisconnectTimers.set(roomId, timer);
+}
 
 function countNonHostViewers(io: Server, state: RoomStreamState): number {
   let count = 0;
@@ -295,15 +323,18 @@ io.on("connection", (socket) => {
   const getRoomId = (): string | null =>
     typeof socket.data.roomId === "string" ? socket.data.roomId : null;
 
-  const leaveActiveRoom = () => {
+  const leaveActiveRoom = (isDisconnect = false) => {
     const prevRoom = getRoomId();
     if (!prevRoom) return;
 
     const stream = getRoomStreamState(prevRoom);
     if (stream?.isLive && stream.hostSocketId === socket.id) {
-      roomStreamStates.delete(prevRoom);
-      io.to(prevRoom).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
-      clearRoomControl(io, prevRoom);
+      if (isDisconnect) {
+        scheduleHostDisconnect(io, prevRoom, socket.id);
+      } else {
+        clearHostDisconnectTimer(prevRoom);
+        stopRoomStream(io, prevRoom);
+      }
     } else if (stream?.viewers.delete(socket.id) && stream.hostSocketId) {
       handleViewerLeaveControl(io, prevRoom, socket.id);
       io.to(stream.hostSocketId).emit("webrtc:viewer-left", { viewerSocketId: socket.id });
@@ -357,6 +388,8 @@ io.on("connection", (socket) => {
       return;
     }
 
+    clearHostDisconnectTimer(roomId);
+
     if (socket.data.roomId !== roomId) {
       leaveActiveRoom();
       socket.data.roomId = roomId;
@@ -379,6 +412,9 @@ io.on("connection", (socket) => {
       if (streamToken) socket.emit("webrtc:stream-token", { roomId, streamToken });
     }
     io.to(roomId).emit("webrtc:stream-state", toPublicStreamState(nextState));
+    if (isHostReconnect) {
+      io.to(roomId).emit("webrtc:host-reconnected", { roomId, hostSocketId: socket.id });
+    }
   });
 
   socket.on("webrtc:stop-stream", (payload?: { roomId?: unknown }) => {
@@ -390,9 +426,8 @@ io.on("connection", (socket) => {
       state.hostSocketId === socket.id ||
       (state.hostUserId !== null && state.hostUserId === socket.data.userId);
     if (!isHost) return;
-    roomStreamStates.delete(roomId);
-    clearRoomControl(io, roomId);
-    io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
+    clearHostDisconnectTimer(roomId);
+    stopRoomStream(io, roomId);
   });
 
   socket.on("webrtc:request-state", (payload?: { roomId?: unknown }) => {
@@ -467,7 +502,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
-    leaveActiveRoom();
+    leaveActiveRoom(true);
     console.log(`[socket] disconnected: ${socket.id}`);
   });
 });

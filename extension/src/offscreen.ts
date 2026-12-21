@@ -111,7 +111,8 @@ function notifyBackground(msg: Record<string, unknown>): void {
   void chrome.runtime.sendMessage(msg).catch(() => {});
 }
 
-function teardown(emitStop: boolean): void {
+function teardown(emitStop: boolean, reason: string): void {
+  console.warn("[offscreen] teardown reason:", reason);
   clearIdleTimer();
   const roomId = activeRoomId;
   activeRoomId = null;
@@ -155,7 +156,7 @@ function teardown(emitStop: boolean): void {
 
 function endAndNotify(reason: string): void {
   if (!stream && !socket && !activeRoomId) return;
-  teardown(true);
+  teardown(true, reason);
   notifyBackground({ type: "OFFSCREEN_ENDED", reason });
 }
 
@@ -196,8 +197,12 @@ async function createPeerOffer(viewerSocketId: string): Promise<void> {
   };
 
   pc.onconnectionstatechange = () => {
-    if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+    if (pc.connectionState === "closed") {
       closePeer(viewerSocketId);
+      return;
+    }
+    if (pc.connectionState === "failed" && socket?.connected) {
+      void restartPeerIce(viewerSocketId, pc).catch(() => {});
     }
   };
 
@@ -234,7 +239,7 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
       streamLive = true;
       return;
     }
-    if (streamLive) endAndNotify("stopped");
+    if (streamLive) endAndNotify("stream_state_idle");
   });
 
   sock.on("webrtc:stream-token", (payload?: { roomId?: string; streamToken?: string }) => {
@@ -290,12 +295,12 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
   });
 
   sock.on("webrtc:stream-rejected", () => {
-    endAndNotify("stopped");
+    endAndNotify("stream_rejected");
   });
 
   sock.on("webrtc:stop-stream", (payload?: { roomId?: string }) => {
     if (!activeRoomId || payload?.roomId !== activeRoomId) return;
-    endAndNotify("stopped");
+    endAndNotify("stop_stream_event");
   });
 
   sock.on("control:input", (payload?: { input?: RemoteInputEvent }) => {
@@ -315,7 +320,7 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
 async function handleStart(
   msg: Extract<OffscreenRequest, { type: "OFFSCREEN_START" }>,
 ): Promise<OffscreenResponse> {
-  teardown(true);
+  teardown(true, "restart");
   currentFps = 30;
   activeRoomId = msg.roomId;
   activeAuthToken = msg.accessToken;
@@ -347,7 +352,7 @@ async function handleStart(
     stream = capturedStream;
     activeIceServers = iceServers;
   } catch (err) {
-    teardown(false);
+    teardown(false, "capture_error");
     return {
       ok: false,
       error: err instanceof Error ? err.message : "Failed to capture tab media.",
@@ -399,7 +404,7 @@ async function routeMessage(msg: ExtendedOffscreenRequest): Promise<OffscreenRes
     }
     return { ok: true };
   }
-  teardown(true);
+  teardown(true, "manual_stop");
   return { ok: true };
 }
 
