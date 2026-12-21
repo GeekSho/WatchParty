@@ -1,13 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { Keyboard, MessageSquare } from "lucide-react";
 import { AuthGate } from "./components/AuthGate";
-import { ChatPanel } from "./components/ChatPanel";
 import { HomePage } from "./components/HomePage";
+import { RoomChat, type SystemLogEntry } from "./components/RoomChat";
+import { RoomHeader } from "./components/RoomHeader";
 import { RoomSettingsModal } from "./components/RoomSettingsModal";
-import { StreamStage } from "./components/StreamStage";
-import { TopBar } from "./components/TopBar";
 import { Trackpad } from "./components/Trackpad";
+import { VideoStage, type StreamStatus } from "./components/VideoStage";
 import { socket } from "./lib/socket";
 import { supabase } from "./lib/supabase";
 import type { ControlState, FpsMode, Profile, Role, Room } from "./types";
@@ -46,10 +46,10 @@ function syncRoomUrl(roomId: string | null): void {
 
 function useIsDesktop(): boolean {
   const [isDesktop, setIsDesktop] = useState(
-    () => window.matchMedia("(min-width: 768px)").matches,
+    () => window.matchMedia("(min-width: 1024px)").matches,
   );
   useEffect(() => {
-    const mq = window.matchMedia("(min-width: 768px)");
+    const mq = window.matchMedia("(min-width: 1024px)");
     const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
@@ -78,6 +78,11 @@ export default function App() {
   const [chatReady, setChatReady] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
+  const [activeCount, setActiveCount] = useState(1);
+  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
+  const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>([]);
+  const typingTimersRef = useRef<Map<string, number>>(new Map());
+  const prevStreamStatusRef = useRef<StreamStatus | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -163,6 +168,123 @@ export default function App() {
   const activeRoomId = activeRoom?.id ?? null;
   const activeRoomLive = activeRoom?.is_live ?? false;
   const activeRoomLastActive = activeRoom?.last_active_at ?? null;
+
+  const clearTypingTimers = useCallback(() => {
+    for (const timer of typingTimersRef.current.values()) window.clearTimeout(timer);
+    typingTimersRef.current.clear();
+  }, []);
+
+  const resetRoomRealtime = useCallback(() => {
+    clearTypingTimers();
+    setTypingUsers({});
+    setActiveCount(1);
+    setSystemLogs([]);
+    prevStreamStatusRef.current = null;
+  }, [clearTypingTimers]);
+
+  useEffect(() => {
+    if (!activeRoomId) {
+      clearTypingTimers();
+      prevStreamStatusRef.current = null;
+      return;
+    }
+
+    const timers = typingTimersRef.current;
+    prevStreamStatusRef.current = null;
+
+    const clearAllTyping = () => {
+      clearTypingTimers();
+      setTypingUsers({});
+    };
+
+    const clearTypingUser = (uid: string) => {
+      const timer = timers.get(uid);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timers.delete(uid);
+      }
+      setTypingUsers((prev) => {
+        if (!(uid in prev)) return prev;
+        const next = { ...prev };
+        delete next[uid];
+        return next;
+      });
+    };
+
+    const joinRoom = () => socket.emit("room:join", { roomId: activeRoomId });
+    const onRoomDisconnect = () => {
+      clearAllTyping();
+      setActiveCount(1);
+    };
+    const onPresence = (payload: { roomId?: unknown; count?: unknown }) => {
+      if (payload?.roomId === activeRoomId && typeof payload.count === "number") {
+        setActiveCount(Math.max(1, payload.count));
+      }
+    };
+    const onTypingStart = (payload: { roomId?: unknown; userId?: unknown; name?: unknown }) => {
+      if (
+        payload?.roomId !== activeRoomId ||
+        typeof payload.userId !== "string" ||
+        !payload.userId ||
+        payload.userId === userId ||
+        typeof payload.name !== "string" ||
+        !payload.name.trim()
+      ) {
+        return;
+      }
+      const uid = payload.userId;
+      const existing = timers.get(uid);
+      if (existing !== undefined) window.clearTimeout(existing);
+      timers.set(uid, window.setTimeout(() => clearTypingUser(uid), 4000));
+      const label = payload.name.trim();
+      setTypingUsers((prev) => (prev[uid] === label ? prev : { ...prev, [uid]: label }));
+    };
+    const onTypingStop = (payload: { roomId?: unknown; userId?: unknown }) => {
+      if (payload?.roomId !== activeRoomId || typeof payload.userId !== "string") return;
+      clearTypingUser(payload.userId);
+    };
+
+    socket.on("connect", joinRoom);
+    socket.on("disconnect", onRoomDisconnect);
+    socket.on("room:presence", onPresence);
+    socket.on("typing:start", onTypingStart);
+    socket.on("typing:stop", onTypingStop);
+
+    if (socket.connected) joinRoom();
+
+    return () => {
+      socket.off("connect", joinRoom);
+      socket.off("disconnect", onRoomDisconnect);
+      socket.off("room:presence", onPresence);
+      socket.off("typing:start", onTypingStart);
+      socket.off("typing:stop", onTypingStop);
+      if (socket.connected) socket.emit("room:leave", { roomId: activeRoomId });
+      clearAllTyping();
+    };
+  }, [activeRoomId, userId, clearTypingTimers]);
+
+  const handleStreamStatusChange = useCallback(
+    (next: StreamStatus) => {
+      const prev = prevStreamStatusRef.current;
+      prevStreamStatusRef.current = next;
+      if (!activeRoomLive || prev === next || prev === null || next !== "offline") return;
+      const text = "Stream disconnected · Retrying...";
+      setSystemLogs((logs) => {
+        if (logs[logs.length - 1]?.text === text) return logs;
+        return [
+          ...logs,
+          {
+            id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            text,
+            createdAt: new Date().toISOString(),
+          },
+        ];
+      });
+    },
+    [activeRoomLive],
+  );
+
+  const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
 
   useEffect(() => {
     if (!activeRoomId) {
@@ -302,12 +424,14 @@ export default function App() {
   };
 
   const handleSelectRoom = (room: Room) => {
+    resetRoomRealtime();
     setPendingRoomId(null);
     setActiveRoom(room);
     syncRoomUrl(room.id);
   };
 
   const handleBack = () => {
+    resetRoomRealtime();
     setPendingRoomId(null);
     setActiveRoom(null);
     syncRoomUrl(null);
@@ -339,7 +463,7 @@ export default function App() {
 
   if (authLoading || (session && pendingRoomId !== null)) {
     return (
-      <div className="flex h-dvh items-center justify-center bg-bg text-xs text-muted">
+      <div className="flex h-dvh items-center justify-center bg-bg-base text-xs text-text-muted">
         Loading...
       </div>
     );
@@ -366,20 +490,24 @@ export default function App() {
   const isPendingSelf = socketId !== null && controlState.pendingRequestId === socketId;
   const canEditCover = role === "host";
   const chatNode = chatReady ? (
-    <ChatPanel
+    <RoomChat
       roomId={activeRoom.id}
       senderEmail={session.user.email ?? "user"}
       role={role}
       profiles={profiles}
+      activeCount={activeCount}
+      typingNames={typingNames}
+      systemLogs={systemLogs}
     />
   ) : (
-    <div className="flex-1 bg-bg" />
+    <aside className="flex-1 min-h-0 bg-bg-surface/60 lg:border-l border-border-hairline" />
   );
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-bg text-ink">
-      <TopBar
+    <div className="h-dvh w-full overflow-hidden flex flex-col bg-bg-base text-text-primary">
+      <RoomHeader
         roomName={activeRoom.name}
+        isLive={activeRoom.is_live}
         onBack={handleBack}
         onSignOut={() => void supabase.auth.signOut()}
         role={role}
@@ -399,8 +527,8 @@ export default function App() {
         onOpenRoomSettings={() => setRoomSettingsOpen(true)}
       />
 
-      <div className="flex min-h-0 shrink-0 flex-col md:flex-1 md:flex-row">
-        <StreamStage
+      <main className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_380px] overflow-hidden">
+        <VideoStage
           room={activeRoom}
           onToggleLive={(live) => void handleToggleLive(live)}
           role={role}
@@ -408,52 +536,55 @@ export default function App() {
           isController={isController}
           virtualCursor={virtualCursor}
           reconnectSignal={reconnectSignal}
+          onStatusChange={handleStreamStatusChange}
         />
 
-        {isDesktop && (
-          <aside className="hidden shrink-0 border-l border-border bg-surface md:flex md:w-80 md:flex-col lg:w-96">
-            {chatNode}
-          </aside>
+        {isDesktop && chatNode}
+
+        {!isDesktop && (
+          <>
+            <div className="grid shrink-0 grid-cols-2 border-y border-border-hairline bg-bg-surface">
+              <button
+                type="button"
+                onClick={() => setMobileTab("chat")}
+                aria-label="Chat tab"
+                className={`flex items-center justify-center border-t-2 py-2.5 transition-colors cursor-pointer ${
+                  mobileTab === "chat"
+                    ? "border-alabaster text-text-primary"
+                    : "border-transparent text-text-muted"
+                }`}
+              >
+                <MessageSquare className="h-4 w-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMobileTab("trackpad")}
+                aria-label="Trackpad tab"
+                className={`flex items-center justify-center border-t-2 py-2.5 transition-colors cursor-pointer ${
+                  mobileTab === "trackpad"
+                    ? "border-alabaster text-text-primary"
+                    : "border-transparent text-text-muted"
+                }`}
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              {mobileTab === "trackpad" ? (
+                <Trackpad
+                  isController={isController}
+                  cursor={virtualCursor}
+                  onCursorChange={setVirtualCursor}
+                />
+              ) : (
+                chatNode
+              )}
+            </div>
+          </>
         )}
-      </div>
-
-      <div className="grid shrink-0 grid-cols-2 border-y border-border bg-surface md:hidden">
-        <button
-          type="button"
-          onClick={() => setMobileTab("chat")}
-          aria-label="Chat tab"
-          className={`flex items-center justify-center border-t-2 py-2.5 transition-colors ${
-            mobileTab === "chat" ? "border-accent text-ink" : "border-transparent text-muted"
-          }`}
-        >
-          <MessageSquare className="h-4 w-4" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setMobileTab("trackpad")}
-          aria-label="Trackpad tab"
-          className={`flex items-center justify-center border-t-2 py-2.5 transition-colors ${
-            mobileTab === "trackpad" ? "border-accent text-ink" : "border-transparent text-muted"
-          }`}
-        >
-          <Keyboard className="h-4 w-4" />
-        </button>
-      </div>
-
-      {!isDesktop && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden md:hidden">
-          {mobileTab === "trackpad" ? (
-            <Trackpad
-              isController={isController}
-              cursor={virtualCursor}
-              onCursorChange={setVirtualCursor}
-            />
-          ) : (
-            chatNode
-          )}
-        </div>
-      )}
+      </main>
 
       {roomSettingsOpen && (
         <RoomSettingsModal

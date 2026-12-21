@@ -160,9 +160,27 @@ interface PortalSession {
 }
 
 const VK_F2 = 0x71;
+const MAX_ROOM_ID_LEN = 128;
 let portalTimer: NodeJS.Timeout | null = null;
 let portalSession: PortalSession | null = null;
 let f2WasDown = false;
+
+function parseRoomId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed && trimmed.length <= MAX_ROOM_ID_LEN ? trimmed : null;
+}
+
+function emitRoomPresence(io: Server, roomId: string): void {
+  const members = io.sockets.adapter.rooms.get(roomId);
+  if (!members) return;
+  const users = new Set<string>();
+  for (const sid of members) {
+    const uid = io.sockets.sockets.get(sid)?.data.userId;
+    if (typeof uid === "string") users.add(uid);
+  }
+  io.to(roomId).emit("room:presence", { roomId, count: users.size });
+}
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
@@ -212,6 +230,51 @@ setInterval(() => {
 io.on("connection", (socket) => {
   console.log(`[socket] connected: ${socket.id}`);
   socket.emit("obs:fps", currentFps);
+
+  const leaveActiveRoom = () => {
+    const prevRoom = typeof socket.data.roomId === "string" ? socket.data.roomId : null;
+    if (!prevRoom) return;
+    socket.to(prevRoom).emit("typing:stop", { roomId: prevRoom, userId: socket.data.userId as string });
+    void socket.leave(prevRoom);
+    socket.data.roomId = undefined;
+    emitRoomPresence(io, prevRoom);
+  };
+
+  socket.on("room:join", (payload: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId);
+    if (!roomId) return;
+    if (socket.data.roomId === roomId) {
+      emitRoomPresence(io, roomId);
+      return;
+    }
+    leaveActiveRoom();
+    socket.data.roomId = roomId;
+    void socket.join(roomId);
+    emitRoomPresence(io, roomId);
+  });
+
+  socket.on("room:leave", (payload: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId);
+    if (!roomId || socket.data.roomId === roomId) leaveActiveRoom();
+  });
+
+  socket.on("typing:start", (payload: { roomId?: unknown; name?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId);
+    if (!roomId || socket.data.roomId !== roomId) return;
+    const rawName = typeof payload?.name === "string" ? payload.name.trim() : "";
+    const fallback = typeof socket.data.email === "string" ? socket.data.email.split("@")[0] : "Someone";
+    socket.to(roomId).emit("typing:start", {
+      roomId,
+      userId: socket.data.userId as string,
+      name: (rawName || fallback).slice(0, 48),
+    });
+  });
+
+  socket.on("typing:stop", (payload: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId);
+    if (!roomId || socket.data.roomId !== roomId) return;
+    socket.to(roomId).emit("typing:stop", { roomId, userId: socket.data.userId as string });
+  });
 
   socket.on("portal:enter", (payload: { nx?: unknown; ny?: unknown; stageW?: unknown; stageH?: unknown }) => {
     if (socket.data.role !== "host") return;
@@ -289,6 +352,7 @@ io.on("connection", (socket) => {
   });
 
   socket.on("disconnect", () => {
+    leaveActiveRoom();
     if (portalSession?.socketId === socket.id) stopPortal(io);
     console.log(`[socket] disconnected: ${socket.id}`);
   });
