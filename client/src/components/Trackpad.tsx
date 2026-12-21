@@ -1,6 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ChangeEvent, type KeyboardEvent, type PointerEvent } from "react";
 import { ChevronDown, ChevronUp, Keyboard, Move } from "lucide-react";
-import { socket } from "../lib/socket";
+import type { MouseButton, RemoteInputEvent } from "../lib/extensionBridge";
 
 interface CursorPos {
   nx: number;
@@ -11,11 +11,18 @@ interface TrackpadProps {
   isController: boolean;
   cursor: CursorPos;
   onCursorChange: (next: CursorPos) => void;
+  sendInput: (input: RemoteInputEvent) => void;
 }
 
 const SCROLL_STEP = 120;
 const SCROLL_REPEAT_MS = 90;
 const TRACKPAD_SENSITIVITY = 0.85;
+const TAP_MAX_MS = 220;
+
+const SPECIAL_KEYS: Record<string, { code: string; keyCode: number; text?: string }> = {
+  Backspace: { code: "Backspace", keyCode: 8 },
+  Enter: { code: "Enter", keyCode: 13, text: "\r" },
+};
 
 function clamp01(value: number): number {
   return Math.min(Math.max(value, 0), 1);
@@ -42,7 +49,7 @@ function MouseButtonIcon({ side }: { side: "left" | "right" }) {
   );
 }
 
-export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps) {
+export function Trackpad({ isController, cursor, onCursorChange, sendInput }: TrackpadProps) {
   const lastTouchRef = useRef<{ x: number; y: number } | null>(null);
   const startTimeRef = useRef(0);
   const movedRef = useRef(false);
@@ -54,17 +61,15 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
   cursorRef.current = cursor;
 
   const cancelMoveRaf = () => {
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
+    if (rafRef.current === null) return;
+    window.cancelAnimationFrame(rafRef.current);
+    rafRef.current = null;
   };
 
   const stopScrollRepeat = () => {
-    if (scrollTimerRef.current !== null) {
-      window.clearInterval(scrollTimerRef.current);
-      scrollTimerRef.current = null;
-    }
+    if (scrollTimerRef.current === null) return;
+    window.clearInterval(scrollTimerRef.current);
+    scrollTimerRef.current = null;
   };
 
   useEffect(() => {
@@ -74,16 +79,27 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     };
   }, []);
 
+  const emitClick = (button: MouseButton) => {
+    if (!isController) return;
+    const { nx, ny } = cursorRef.current;
+    sendInput({ kind: "move", nx, ny });
+    sendInput({ kind: "down", nx, ny, button, clickCount: 1 });
+    sendInput({ kind: "up", nx, ny, button, clickCount: 1 });
+  };
+
+  const emitWheel = (deltaY: number) => {
+    const { nx, ny } = cursorRef.current;
+    sendInput({ kind: "wheel", nx, ny, deltaX: 0, deltaY });
+  };
+
   const startScrollRepeat = (deltaY: number) => {
     if (!isController) return;
     stopScrollRepeat();
-    socket.emit("input:scroll", { deltaY });
-    scrollTimerRef.current = window.setInterval(() => {
-      socket.emit("input:scroll", { deltaY });
-    }, SCROLL_REPEAT_MS);
+    emitWheel(deltaY);
+    scrollTimerRef.current = window.setInterval(() => emitWheel(deltaY), SCROLL_REPEAT_MS);
   };
 
-  const onPadStart = (e: React.PointerEvent<HTMLDivElement>) => {
+  const onPadStart = (e: PointerEvent<HTMLDivElement>) => {
     if (!isController) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     lastTouchRef.current = { x: e.clientX, y: e.clientY };
@@ -91,7 +107,7 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     movedRef.current = false;
   };
 
-  const onPadMove = (e: React.PointerEvent<HTMLDivElement>) => {
+  const onPadMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!isController || !lastTouchRef.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const dx = e.clientX - lastTouchRef.current.x;
@@ -106,56 +122,54 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
     cursorRef.current = next;
     onCursorChange(next);
 
-    if (rafRef.current === null) {
-      rafRef.current = window.requestAnimationFrame(() => {
-        rafRef.current = null;
-        socket.volatile.emit("input:move", cursorRef.current);
-      });
-    }
+    if (rafRef.current !== null) return;
+    rafRef.current = window.requestAnimationFrame(() => {
+      rafRef.current = null;
+      sendInput({ kind: "move", nx: cursorRef.current.nx, ny: cursorRef.current.ny });
+    });
   };
 
   const onPadEnd = () => {
     if (!isController) return;
     cancelMoveRaf();
     const elapsed = performance.now() - startTimeRef.current;
-    const { nx, ny } = cursorRef.current;
-    if (!movedRef.current && elapsed < 220) {
-      socket.emit("input:click", { button: "left", action: "click", nx, ny });
+    if (!movedRef.current && elapsed < TAP_MAX_MS) {
+      emitClick("left");
     } else if (movedRef.current) {
-      socket.emit("input:move", { nx, ny });
+      sendInput({ kind: "move", nx: cursorRef.current.nx, ny: cursorRef.current.ny });
     }
     lastTouchRef.current = null;
   };
 
-  const handleKeyboardChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleKeyboardChange = (e: ChangeEvent<HTMLInputElement>) => {
     const text = e.target.value;
-    if (!text) return;
-    if (isController) socket.emit("input:text", { text });
     e.target.value = "";
+    if (!isController || !text) return;
+    sendInput({ kind: "text", text });
   };
 
-  const handleKeyboardKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyboardKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (!isController) return;
-    if (e.key === "Backspace") {
-      socket.emit("input:key", { vk: 0x08 });
-    } else if (e.key === "Enter") {
-      socket.emit("input:key", { vk: 0x0d });
-    }
+    const meta = SPECIAL_KEYS[e.key];
+    if (!meta) return;
+    e.preventDefault();
+    sendInput({ kind: "keydown", key: e.key, code: meta.code, keyCode: meta.keyCode, text: meta.text });
+    sendInput({ kind: "keyup", key: e.key, code: meta.code, keyCode: meta.keyCode });
   };
 
   return (
-    <aside className="flex min-h-0 flex-1 flex-col gap-2 p-2 md:hidden">
+    <aside className="flex min-h-0 flex-1 flex-col gap-2 bg-[#0A0A0B] p-2 lg:hidden">
       <div className="flex min-h-0 flex-1 gap-2">
         <div
           onPointerDown={onPadStart}
           onPointerMove={onPadMove}
           onPointerUp={onPadEnd}
           onPointerCancel={onPadEnd}
-          className="relative flex flex-1 touch-none select-none items-center justify-center rounded-lg border border-border bg-surface"
+          className="relative flex flex-1 touch-none select-none items-center justify-center rounded-lg border border-border-hairline bg-[#111110]"
         >
-          <Move className="h-6 w-6 text-muted/60" aria-hidden="true" />
+          <Move className="h-6 w-6 text-text-muted/60" aria-hidden="true" />
           {!isController && (
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-surface/80 text-xs text-muted">
+            <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-lg bg-[#111110]/90 text-xs text-text-muted">
               Request control to use trackpad
             </div>
           )}
@@ -166,11 +180,11 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
             type="button"
             disabled={!isController}
             aria-label="Scroll up"
-            onPointerDown={() => startScrollRepeat(SCROLL_STEP)}
+            onPointerDown={() => startScrollRepeat(-SCROLL_STEP)}
             onPointerUp={stopScrollRepeat}
             onPointerLeave={stopScrollRepeat}
             onPointerCancel={stopScrollRepeat}
-            className="flex flex-1 items-center justify-center rounded-lg border border-border bg-surface text-ink hover:border-accent disabled:opacity-40"
+            className="flex flex-1 items-center justify-center rounded-lg border border-border-hairline bg-[#111110] text-text-primary hover:border-[#FF4F1F] disabled:opacity-40"
           >
             <ChevronUp className="h-5 w-5" />
           </button>
@@ -179,11 +193,11 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
             type="button"
             disabled={!isController}
             aria-label="Scroll down"
-            onPointerDown={() => startScrollRepeat(-SCROLL_STEP)}
+            onPointerDown={() => startScrollRepeat(SCROLL_STEP)}
             onPointerUp={stopScrollRepeat}
             onPointerLeave={stopScrollRepeat}
             onPointerCancel={stopScrollRepeat}
-            className="flex flex-1 items-center justify-center rounded-lg border border-border bg-surface text-ink hover:border-accent disabled:opacity-40"
+            className="flex flex-1 items-center justify-center rounded-lg border border-border-hairline bg-[#111110] text-text-primary hover:border-[#FF4F1F] disabled:opacity-40"
           >
             <ChevronDown className="h-5 w-5" />
           </button>
@@ -196,7 +210,7 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
           disabled={!isController}
           aria-label="Open keyboard"
           onClick={() => kbInputRef.current?.focus()}
-          className="col-span-1 flex items-center justify-center rounded-lg bg-accent text-bg hover:opacity-90 disabled:opacity-40"
+          className="col-span-1 flex items-center justify-center rounded-lg bg-[#FF4F1F] text-[#0A0A0B] hover:opacity-90 disabled:opacity-40"
         >
           <Keyboard className="h-5 w-5" />
         </button>
@@ -205,15 +219,8 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
           type="button"
           disabled={!isController}
           aria-label="Left click"
-          onClick={() =>
-            socket.emit("input:click", {
-              button: "left",
-              action: "click",
-              nx: cursorRef.current.nx,
-              ny: cursorRef.current.ny,
-            })
-          }
-          className="col-span-2 flex items-center justify-center rounded-lg bg-accent text-bg hover:opacity-90 disabled:opacity-40"
+          onClick={() => emitClick("left")}
+          className="col-span-2 flex items-center justify-center rounded-lg bg-[#FF4F1F] text-[#0A0A0B] hover:opacity-90 disabled:opacity-40"
         >
           <MouseButtonIcon side="left" />
         </button>
@@ -222,15 +229,8 @@ export function Trackpad({ isController, cursor, onCursorChange }: TrackpadProps
           type="button"
           disabled={!isController}
           aria-label="Right click"
-          onClick={() =>
-            socket.emit("input:click", {
-              button: "right",
-              action: "click",
-              nx: cursorRef.current.nx,
-              ny: cursorRef.current.ny,
-            })
-          }
-          className="col-span-1 flex items-center justify-center rounded-lg border border-border bg-surface text-ink hover:border-accent disabled:opacity-40"
+          onClick={() => emitClick("right")}
+          className="col-span-1 flex items-center justify-center rounded-lg border border-border-hairline bg-[#111110] text-text-primary hover:border-[#FF4F1F] disabled:opacity-40"
         >
           <MouseButtonIcon side="right" />
         </button>

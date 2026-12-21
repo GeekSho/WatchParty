@@ -25,9 +25,18 @@ interface VideoStageProps {
   sendInput: (input: RemoteInputEvent) => void;
   extensionInstalled: boolean;
   captureMode: "display" | "tab" | null;
+  virtualCursor?: { nx: number; ny: number };
+  showVirtualCursor?: boolean;
   error?: string | null;
   startStream: () => void;
   stopStream: () => void;
+}
+
+interface VideoRenderRect {
+  renderW: number;
+  renderH: number;
+  offsetX: number;
+  offsetY: number;
 }
 
 const MOUSE_BUTTON_MAP: Record<number, MouseButton> = {
@@ -36,11 +45,7 @@ const MOUSE_BUTTON_MAP: Record<number, MouseButton> = {
   2: "right",
 };
 
-function getVideoCoords(
-  video: HTMLVideoElement,
-  clientX: number,
-  clientY: number,
-): { nx: number; ny: number } | null {
+function getVideoRenderRect(video: HTMLVideoElement): VideoRenderRect | null {
   const { videoWidth, videoHeight } = video;
   const rect = video.getBoundingClientRect();
   if (!videoWidth || !videoHeight || !rect.width || !rect.height) return null;
@@ -49,16 +54,31 @@ function getVideoCoords(
   const boxRatio = rect.width / rect.height;
   const renderW = videoRatio > boxRatio ? rect.width : rect.height * videoRatio;
   const renderH = videoRatio > boxRatio ? rect.width / videoRatio : rect.height;
-  const offsetX = rect.left + (rect.width - renderW) / 2;
-  const offsetY = rect.top + (rect.height - renderH) / 2;
-
-  const relX = clientX - offsetX;
-  const relY = clientY - offsetY;
-  if (relX < 0 || relX > renderW || relY < 0 || relY > renderH) return null;
 
   return {
-    nx: Math.min(1, Math.max(0, relX / renderW)),
-    ny: Math.min(1, Math.max(0, relY / renderH)),
+    renderW,
+    renderH,
+    offsetX: (rect.width - renderW) / 2,
+    offsetY: (rect.height - renderH) / 2,
+  };
+}
+
+function getVideoCoords(
+  video: HTMLVideoElement,
+  clientX: number,
+  clientY: number,
+): { nx: number; ny: number } | null {
+  const render = getVideoRenderRect(video);
+  if (!render) return null;
+  const rect = video.getBoundingClientRect();
+
+  const relX = clientX - (rect.left + render.offsetX);
+  const relY = clientY - (rect.top + render.offsetY);
+  if (relX < 0 || relX > render.renderW || relY < 0 || relY > render.renderH) return null;
+
+  return {
+    nx: Math.min(1, Math.max(0, relX / render.renderW)),
+    ny: Math.min(1, Math.max(0, relY / render.renderH)),
   };
 }
 
@@ -78,6 +98,8 @@ export function VideoStage({
   onEnableHostControl,
   sendInput,
   extensionInstalled,
+  virtualCursor,
+  showVirtualCursor = false,
   error,
   startStream,
   stopStream,
@@ -89,11 +111,28 @@ export function VideoStage({
   const [volume, setVolume] = useState(0.8);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
+  const [videoRect, setVideoRect] = useState<VideoRenderRect | null>(null);
 
   const isStreamLive = isLive && stream !== null;
   const canControl = isController && isStreamLive;
   const effectiveMuted = isLocalHost ? true : muted;
   const sliderPct = Math.round((effectiveMuted ? 0 : volume) * 100);
+  const renderVirtualCursor = showVirtualCursor && isStreamLive && Boolean(virtualCursor);
+
+  useEffect(() => {
+    if (!renderVirtualCursor) return;
+    const video = videoRef.current;
+    if (!video) return;
+    const syncRect = () => setVideoRect(getVideoRenderRect(video));
+    syncRect();
+    const observer = new ResizeObserver(syncRect);
+    observer.observe(video);
+    video.addEventListener("loadedmetadata", syncRect);
+    return () => {
+      observer.disconnect();
+      video.removeEventListener("loadedmetadata", syncRect);
+    };
+  }, [renderVirtualCursor, stream]);
 
   useEffect(() => {
     const syncFs = () => setIsFullscreen(document.fullscreenElement === containerRef.current);
@@ -237,6 +276,27 @@ export function VideoStage({
             playsInline
             className="w-full h-full object-contain"
           />
+
+          {renderVirtualCursor && virtualCursor && videoRect && (
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+              className="pointer-events-none absolute top-0 left-0 z-10 lg:hidden"
+              style={{
+                transform: `translate3d(${videoRect.offsetX + virtualCursor.nx * videoRect.renderW}px, ${videoRect.offsetY + virtualCursor.ny * videoRect.renderH}px, 0)`,
+              }}
+            >
+              <path
+                d="M1 1L1 15.5L5 11.8L8.4 18.2L10.6 17L7.3 10.6L12.5 10.6L1 1Z"
+                fill="#F2F1EC"
+                stroke="#0A0A0B"
+                strokeWidth="1.5"
+                strokeLinejoin="round"
+              />
+            </svg>
+          )}
 
           {isStreamLive && error && error !== dismissedError && (
             <div

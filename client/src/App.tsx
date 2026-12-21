@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
+import { MessageSquare, MousePointer2 } from "lucide-react";
 import { AuthGate } from "./components/AuthGate";
 import { HomePage } from "./components/HomePage";
 import { InviteFriendsModal } from "./components/InviteFriendsModal";
 import { RoomChat, type SystemLogEntry } from "./components/RoomChat";
 import { RoomHeader } from "./components/RoomHeader";
 import { RoomSettingsModal } from "./components/RoomSettingsModal";
+import { Trackpad } from "./components/Trackpad";
 import { VideoStage } from "./components/VideoStage";
 import { useRemoteControl } from "./hooks/useRemoteControl";
 import { useWebRTCStream } from "./hooks/useWebRTCStream";
@@ -67,6 +69,8 @@ export default function App() {
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<"chat" | "trackpad">("chat");
+  const [virtualCursor, setVirtualCursor] = useState({ nx: 0.5, ny: 0.5 });
   const [activeCount, setActiveCount] = useState(1);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const typingTimersRef = useRef<Map<string, number>>(new Map());
@@ -500,22 +504,62 @@ export default function App() {
           sendInput={sendInput}
           extensionInstalled={extensionInstalled}
           captureMode={captureMode}
+          virtualCursor={virtualCursor}
+          showVirtualCursor={isController && !isLocalHost && mobileTab === "trackpad"}
           error={streamError ?? controlError}
           startStream={() => void startStream()}
           stopStream={stopStream}
         />
 
+        <div className="grid shrink-0 grid-cols-2 border-y border-border-hairline bg-[#111110] lg:hidden">
+          <button
+            type="button"
+            onClick={() => setMobileTab("chat")}
+            className={`flex h-10 items-center justify-center gap-2 border-t-2 text-xs font-medium transition-colors ${
+              mobileTab === "chat"
+                ? "border-[#FF4F1F] bg-[#0A0A0B] text-text-primary"
+                : "border-transparent text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            Chat
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileTab("trackpad")}
+            className={`flex h-10 items-center justify-center gap-2 border-t-2 border-l border-l-border-hairline text-xs font-medium transition-colors ${
+              mobileTab === "trackpad"
+                ? "border-t-[#FF4F1F] bg-[#0A0A0B] text-text-primary"
+                : "border-t-transparent text-text-secondary hover:text-text-primary"
+            }`}
+          >
+            <MousePointer2 className="h-3.5 w-3.5" />
+            Trackpad
+          </button>
+        </div>
+
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <RoomChat
-            roomId={activeRoom.id}
-            senderEmail={session.user.email ?? "user"}
-            role={isRoomOwner ? "host" : "guest"}
-            profiles={profiles}
-            activeCount={activeCount}
-            typingNames={typingNames}
-            systemLogs={EMPTY_LOGS}
-            onOpenInvite={() => setInviteModalOpen(true)}
-          />
+          <div className={`${mobileTab === "chat" ? "flex" : "hidden"} min-h-0 flex-1 flex-col lg:flex`}>
+            <RoomChat
+              roomId={activeRoom.id}
+              senderEmail={session.user.email ?? "user"}
+              role={isRoomOwner ? "host" : "guest"}
+              profiles={profiles}
+              activeCount={activeCount}
+              typingNames={typingNames}
+              systemLogs={EMPTY_LOGS}
+              onOpenInvite={() => setInviteModalOpen(true)}
+            />
+          </div>
+
+          {mobileTab === "trackpad" && (
+            <Trackpad
+              isController={isController}
+              cursor={virtualCursor}
+              onCursorChange={setVirtualCursor}
+              sendInput={sendInput}
+            />
+          )}
         </div>
       </main>
 

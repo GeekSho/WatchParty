@@ -29,7 +29,12 @@ export interface KeyInputEvent {
   shiftKey?: boolean;
 }
 
-export type RemoteInputEvent = MouseInputEvent | KeyInputEvent;
+export interface TextInputEvent {
+  kind: "text";
+  text: string;
+}
+
+export type RemoteInputEvent = MouseInputEvent | KeyInputEvent | TextInputEvent;
 
 export interface ExtensionSessionState {
   active: boolean;

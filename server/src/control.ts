@@ -29,7 +29,9 @@ const VALID_INPUT_KINDS = new Set([
   "wheel",
   "keydown",
   "keyup",
+  "text",
 ]);
+const MAX_TEXT_INPUT_LEN = 200;
 const MAX_NAME_LEN = 40;
 const MAX_ROOM_ID_LEN = 128;
 
@@ -90,8 +92,12 @@ function clearController(state: RoomControlState): void {
 
 export function isValidInput(v: unknown): v is { kind: string } {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return false;
-  const kind = (v as { kind?: unknown }).kind;
-  return typeof kind === "string" && VALID_INPUT_KINDS.has(kind);
+  const obj = v as { kind?: unknown; text?: unknown };
+  if (typeof obj.kind !== "string" || !VALID_INPUT_KINDS.has(obj.kind)) return false;
+  if (obj.kind === "text") {
+    return typeof obj.text === "string" && obj.text.length > 0 && obj.text.length <= MAX_TEXT_INPUT_LEN;
+  }
+  return true;
 }
 
 export function sanitizeName(v: unknown, fallback: string): string {

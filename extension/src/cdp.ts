@@ -206,6 +206,8 @@ async function dispatchMouse(tabId: number, input: MouseInputEvent): Promise<voi
   });
 }
 
+const MAX_TEXT_LEN = 200;
+
 async function dispatchKey(tabId: number, input: KeyInputEvent): Promise<void> {
   if (isBlockedShortcut(input)) return;
 
@@ -227,7 +229,12 @@ async function dispatchKey(tabId: number, input: KeyInputEvent): Promise<void> {
     return;
   }
 
-  await sendCommand(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+  const keyDownText = input.key === "Enter" && !input.text ? "\r" : undefined;
+  await sendCommand(tabId, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    ...base,
+    ...(keyDownText ? { text: keyDownText } : {}),
+  });
 
   const hasChordModifier = Boolean(input.ctrlKey || input.metaKey || input.altKey);
   if (!hasChordModifier && input.text && input.text.length === 1) {
@@ -245,6 +252,11 @@ function isKeyEvent(input: RemoteInputEvent): input is KeyInputEvent {
 
 export async function dispatchInput(tabId: number, input: RemoteInputEvent): Promise<void> {
   if (attachedTabId !== tabId) return;
+  if (input.kind === "text") {
+    if (typeof input.text !== "string" || input.text.length === 0) return;
+    await sendCommand(tabId, "Input.insertText", { text: input.text.slice(0, MAX_TEXT_LEN) });
+    return;
+  }
   if (isKeyEvent(input)) {
     await dispatchKey(tabId, input);
     return;
