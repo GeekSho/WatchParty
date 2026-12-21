@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Flero Host Control",
+  "version": "0.1.0",
+  "description": "Host-only tab capture and remote input control for Flero.",
+  "permissions": ["debugger", "tabCapture", "activeTab", "tabs", "storage"],
+  "background": {
+    "service_worker": "dist/background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Flero Host Control",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://flero.vercel.app/*",
+        "http://localhost:5173/*",
+        "http://127.0.0.1:5173/*"
+      ],
+      "js": ["dist/bridge.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

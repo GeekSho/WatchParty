@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Flero Host Control</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        width: 280px;
+        background: #0a0a0b;
+        color: #f2f1ec;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+        font-size: 13px;
+        line-height: 1.4;
+        padding: 14px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding-bottom: 10px;
+        border-bottom: 1px solid #262624;
+      }
+      .brand {
+        font-size: 12px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+      .badge {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 2px 7px;
+        border: 1px solid #262624;
+        color: #a6a59f;
+      }
+      .badge.live {
+        border-color: #ff4f1f;
+        color: #ff4f1f;
+      }
+      .card {
+        margin-top: 12px;
+        padding: 10px;
+        border: 1px solid #262624;
+        background: #111113;
+      }
+      .label {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #8c8b85;
+      }
+      .value {
+        margin-top: 4px;
+        font-size: 12px;
+        color: #f2f1ec;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .error {
+        margin-top: 10px;
+        padding: 8px 10px;
+        border: 1px solid #ff4f1f;
+        color: #ff7a52;
+        font-size: 12px;
+      }
+      .actions {
+        margin-top: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      button {
+        width: 100%;
+        padding: 9px 12px;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        border: 1px solid #262624;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .btn-primary {
+        background: #ff4f1f;
+        border-color: #ff4f1f;
+        color: #0a0a0b;
+      }
+      .btn-danger {
+        background: transparent;
+        border-color: #ff4f1f;
+        color: #ff4f1f;
+      }
+      .hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="header">
+      <span class="brand">Flero Host</span>
+      <span id="status-badge" class="badge">Idle</span>
+    </header>
+
+    <section class="card">
+      <div class="label">Target Tab</div>
+      <div id="tab-title" class="value">No tab shared</div>
+    </section>
+
+    <div id="error-box" class="error hidden" role="alert"></div>
+
+    <div class="actions">
+      <button id="share-btn" class="btn-primary" type="button">
+        Share This Tab to Flero
+      </button>
+      <button id="stop-btn" class="btn-danger hidden" type="button">
+        Revoke &amp; Stop
+      </button>
+    </div>
+
+    <script type="module" src="dist/popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,242 @@
+import type { KeyInputEvent, MouseButton, MouseInputEvent, RemoteInputEvent } from "./types";
+
+type ModifierKey = "Alt" | "Control" | "Meta" | "Shift";
+
+interface Viewport {
+  width: number;
+  height: number;
+}
+
+interface LayoutMetricsResult {
+  cssVisualViewport?: { clientWidth: number; clientHeight: number };
+  cssLayoutViewport?: { clientWidth: number; clientHeight: number };
+}
+
+interface TargetAttachedParams {
+  targetInfo?: { url?: string };
+}
+
+const CDP_VERSION = "1.3";
+const BLOCKED_PRIMARY_KEYS = new Set(["w", "l", "t", "n", "q", "r"]);
+const BLOCKED_DEVTOOLS_KEYS = new Set(["i", "j", "c"]);
+const RESTRICTED_PREFIXES = ["chrome://", "chrome-extension://"];
+
+const BUTTON_MASK: Record<MouseButton, number> = {
+  left: 1,
+  right: 2,
+  middle: 4,
+};
+
+const MODIFIER_META: Record<ModifierKey, { code: string; keyCode: number }> = {
+  Alt: { code: "AltLeft", keyCode: 18 },
+  Control: { code: "ControlLeft", keyCode: 17 },
+  Meta: { code: "MetaLeft", keyCode: 91 },
+  Shift: { code: "ShiftLeft", keyCode: 16 },
+};
+
+let attachedTabId: number | null = null;
+let viewport: Viewport | null = null;
+const heldModifiers = new Set<ModifierKey>();
+let onEventRegistered = false;
+
+function isModifierKey(key: string): key is ModifierKey {
+  return key in MODIFIER_META;
+}
+
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+function computeModifiersMask(input: KeyInputEvent): number {
+  return (
+    (input.altKey ? 1 : 0) |
+    (input.ctrlKey ? 2 : 0) |
+    (input.metaKey ? 4 : 0) |
+    (input.shiftKey ? 8 : 0)
+  );
+}
+
+function isBlockedShortcut(input: KeyInputEvent): boolean {
+  const key = input.key.toLowerCase();
+  const hasPrimary = Boolean(input.ctrlKey || input.metaKey);
+
+  if (key === "f12") return true;
+  if (input.altKey && key === "f4") return true;
+  if (hasPrimary && BLOCKED_PRIMARY_KEYS.has(key)) return true;
+  if (hasPrimary && input.shiftKey && BLOCKED_DEVTOOLS_KEYS.has(key)) return true;
+  return false;
+}
+
+function handleTargetAttached(
+  _source: chrome.debugger.Debuggee,
+  method: string,
+  params?: object,
+): void {
+  if (method !== "Target.attachedToTarget") return;
+  const url = (params as TargetAttachedParams | undefined)?.targetInfo?.url ?? "";
+  if (RESTRICTED_PREFIXES.some((prefix) => url.startsWith(prefix))) return;
+}
+
+function ensureEventListener(): void {
+  if (onEventRegistered) return;
+  chrome.debugger.onEvent.addListener(handleTargetAttached);
+  onEventRegistered = true;
+}
+
+async function sendCommand<T = void>(
+  tabId: number,
+  method: string,
+  params?: object,
+): Promise<T> {
+  return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
+}
+
+export function syncDetached(tabId: number): void {
+  if (attachedTabId !== tabId) return;
+  attachedTabId = null;
+  viewport = null;
+  heldModifiers.clear();
+}
+
+export async function refreshViewport(tabId: number): Promise<Viewport> {
+  const metrics = await sendCommand<LayoutMetricsResult>(tabId, "Page.getLayoutMetrics");
+  const rect = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
+  const next: Viewport = {
+    width: Math.max(1, Math.round(rect?.clientWidth ?? 1)),
+    height: Math.max(1, Math.round(rect?.clientHeight ?? 1)),
+  };
+  viewport = next;
+  return next;
+}
+
+export async function flushModifiers(tabId: number): Promise<void> {
+  if (heldModifiers.size === 0) return;
+  const keys = Array.from(heldModifiers);
+  heldModifiers.clear();
+
+  for (const key of keys) {
+    const meta = MODIFIER_META[key];
+    await sendCommand(tabId, "Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key,
+      code: meta.code,
+      windowsVirtualKeyCode: meta.keyCode,
+      modifiers: 0,
+    });
+  }
+}
+
+export async function detachTab(tabId?: number): Promise<void> {
+  const target = tabId ?? attachedTabId;
+  if (target === null) return;
+
+  try {
+    await flushModifiers(target);
+  } catch {
+    // Best effort before detach.
+  }
+
+  try {
+    await chrome.debugger.detach({ tabId: target });
+  } catch {
+    // Tab may already be closed or detached.
+  } finally {
+    syncDetached(target);
+  }
+}
+
+export async function attachTab(tabId: number): Promise<void> {
+  if (attachedTabId !== null) await detachTab(attachedTabId);
+
+  ensureEventListener();
+  await chrome.debugger.attach({ tabId }, CDP_VERSION);
+  attachedTabId = tabId;
+
+  await sendCommand(tabId, "Target.setAutoAttach", {
+    autoAttach: true,
+    waitForDebuggerOnStart: false,
+    flatten: true,
+    filter: [{ type: "iframe", exclude: false }],
+  });
+
+  await refreshViewport(tabId);
+}
+
+async function dispatchMouse(tabId: number, input: MouseInputEvent): Promise<void> {
+  const vp = viewport ?? (await refreshViewport(tabId));
+  const x = Math.round(clamp01(input.nx) * vp.width);
+  const y = Math.round(clamp01(input.ny) * vp.height);
+
+  if (input.kind === "move") {
+    await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    return;
+  }
+
+  if (input.kind === "wheel") {
+    await sendCommand(tabId, "Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x,
+      y,
+      deltaX: input.deltaX,
+      deltaY: input.deltaY,
+    });
+    return;
+  }
+
+  const isDown = input.kind === "down";
+  await sendCommand(tabId, "Input.dispatchMouseEvent", {
+    type: isDown ? "mousePressed" : "mouseReleased",
+    x,
+    y,
+    button: input.button,
+    clickCount: input.clickCount ?? 1,
+    buttons: isDown ? BUTTON_MASK[input.button] : 0,
+  });
+}
+
+async function dispatchKey(tabId: number, input: KeyInputEvent): Promise<void> {
+  if (isBlockedShortcut(input)) return;
+
+  if (isModifierKey(input.key)) {
+    if (input.kind === "keydown") heldModifiers.add(input.key);
+    else heldModifiers.delete(input.key);
+  }
+
+  const modifiers = computeModifiersMask(input);
+  const base = {
+    key: input.key,
+    code: input.code,
+    windowsVirtualKeyCode: input.keyCode,
+    modifiers,
+  };
+
+  if (input.kind === "keyup") {
+    await sendCommand(tabId, "Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    return;
+  }
+
+  await sendCommand(tabId, "Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
+
+  const hasChordModifier = Boolean(input.ctrlKey || input.metaKey || input.altKey);
+  if (!hasChordModifier && input.text && input.text.length === 1) {
+    await sendCommand(tabId, "Input.dispatchKeyEvent", {
+      type: "char",
+      text: input.text,
+      modifiers,
+    });
+  }
+}
+
+function isKeyEvent(input: RemoteInputEvent): input is KeyInputEvent {
+  return input.kind === "keydown" || input.kind === "keyup";
+}
+
+export async function dispatchInput(tabId: number, input: RemoteInputEvent): Promise<void> {
+  if (attachedTabId !== tabId) return;
+  if (isKeyEvent(input)) {
+    await dispatchKey(tabId, input);
+    return;
+  }
+  await dispatchMouse(tabId, input);
+}
