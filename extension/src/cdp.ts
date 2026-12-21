@@ -17,6 +17,12 @@ interface TargetAttachedParams {
 }
 
 const CDP_VERSION = "1.3";
+const VIEWPORT_TTL_MS = 2000;
+const CURSOR_ID = "__flero_cdp_cursor";
+const CURSOR_SVG =
+  '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" style="display:block">' +
+  '<path d="M0 0L0 15.5L4.3 11.4L7.7 17.8L10.1 16.5L6.7 10.2L12.6 9.8L0 0Z" ' +
+  'fill="#F2F1EC" stroke="#0A0A0B" stroke-width="1.5" stroke-linejoin="round"/></svg>';
 const BLOCKED_PRIMARY_KEYS = new Set(["w", "l", "t", "n", "q", "r"]);
 const BLOCKED_DEVTOOLS_KEYS = new Set(["i", "j", "c"]);
 const RESTRICTED_PREFIXES = ["chrome://", "chrome-extension://"];
@@ -36,6 +42,7 @@ const MODIFIER_META: Record<ModifierKey, { code: string; keyCode: number }> = {
 
 let attachedTabId: number | null = null;
 let viewport: Viewport | null = null;
+let lastViewportAt = 0;
 const heldModifiers = new Set<ModifierKey>();
 let onEventRegistered = false;
 
@@ -92,10 +99,40 @@ async function sendCommand<T = void>(
   return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
 }
 
+function updateInTabCursor(tabId: number, x: number, y: number, pressed?: boolean): void {
+  const scale = pressed ? " scale(0.9)" : "";
+  const expression = `(() => {
+    const host = document.fullscreenElement || document.documentElement;
+    if (!host) return;
+    let el = document.getElementById(${JSON.stringify(CURSOR_ID)});
+    if (!el) {
+      el = document.createElement("div");
+      el.id = ${JSON.stringify(CURSOR_ID)};
+      el.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;will-change:transform;transform-origin:0 0;";
+      el.innerHTML = ${JSON.stringify(CURSOR_SVG)};
+    }
+    if (el.parentNode !== host) host.appendChild(el);
+    el.style.transform = "translate3d(${x}px,${y}px,0)${scale}";
+  })()`;
+  sendCommand(tabId, "Runtime.evaluate", { expression, silent: true }).catch(() => {});
+}
+
+async function removeInTabCursor(tabId: number): Promise<void> {
+  try {
+    await sendCommand(tabId, "Runtime.evaluate", {
+      expression: `document.getElementById(${JSON.stringify(CURSOR_ID)})?.remove()`,
+      silent: true,
+    });
+  } catch {
+    // Tab may already be navigating or closed.
+  }
+}
+
 export function syncDetached(tabId: number): void {
   if (attachedTabId !== tabId) return;
   attachedTabId = null;
   viewport = null;
+  lastViewportAt = 0;
   heldModifiers.clear();
 }
 
@@ -107,6 +144,7 @@ export async function refreshViewport(tabId: number): Promise<Viewport> {
     height: Math.max(1, Math.round(rect?.clientHeight ?? 1)),
   };
   viewport = next;
+  lastViewportAt = Date.now();
   return next;
 }
 
@@ -136,6 +174,8 @@ export async function detachTab(tabId?: number): Promise<void> {
   } catch {
     // Best effort before detach.
   }
+
+  await removeInTabCursor(target);
 
   try {
     await chrome.debugger.detach({ tabId: target });
@@ -169,15 +209,23 @@ export async function attachTab(tabId: number): Promise<void> {
   } catch (err) {
     attachedTabId = null;
     viewport = null;
+    lastViewportAt = 0;
     heldModifiers.clear();
     throw err;
   }
 }
 
 async function dispatchMouse(tabId: number, input: MouseInputEvent): Promise<void> {
-  const vp = viewport ?? (await refreshViewport(tabId));
+  let vp = viewport;
+  if (!vp) {
+    vp = await refreshViewport(tabId);
+  } else if (Date.now() - lastViewportAt > VIEWPORT_TTL_MS) {
+    lastViewportAt = Date.now();
+    void refreshViewport(tabId).catch(() => {});
+  }
   const x = Math.round(clamp01(input.nx) * vp.width);
   const y = Math.round(clamp01(input.ny) * vp.height);
+  updateInTabCursor(tabId, x, y, input.kind === "down");
 
   if (input.kind === "move") {
     await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
