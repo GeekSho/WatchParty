@@ -40,6 +40,8 @@ let stream: MediaStream | null = null;
 let audioCtx: AudioContext | null = null;
 let socket: Socket | null = null;
 let activeRoomId: string | null = null;
+let activeAuthToken = "";
+let hasStreamToken = false;
 let currentFps: StreamFps = 30;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let streamLive = false;
@@ -113,6 +115,8 @@ function teardown(emitStop: boolean): void {
   clearIdleTimer();
   const roomId = activeRoomId;
   activeRoomId = null;
+  activeAuthToken = "";
+  hasStreamToken = false;
   streamLive = false;
 
   if (emitStop && socket?.connected && roomId) {
@@ -218,6 +222,17 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
     if (streamLive) endAndNotify("stopped");
   });
 
+  sock.on("webrtc:stream-token", (payload?: { roomId?: string; streamToken?: string }) => {
+    if (
+      payload?.roomId === activeRoomId &&
+      typeof payload.streamToken === "string" &&
+      payload.streamToken.length > 0
+    ) {
+      activeAuthToken = payload.streamToken;
+      hasStreamToken = true;
+    }
+  });
+
   sock.on("webrtc:viewer-ready", (payload?: { viewerSocketId?: string }) => {
     if (!payload?.viewerSocketId) return;
     void createPeerOffer(payload.viewerSocketId).catch(() => {
@@ -287,6 +302,8 @@ async function handleStart(
   teardown(true);
   currentFps = 30;
   activeRoomId = msg.roomId;
+  activeAuthToken = msg.accessToken;
+  hasStreamToken = false;
 
   const constraints = {
     audio: {
@@ -335,7 +352,7 @@ async function handleStart(
   }
 
   socket = io(msg.serverUrl, {
-    auth: { token: msg.accessToken },
+    auth: (cb) => cb({ token: activeAuthToken }),
     transports: ["websocket"],
   });
   attachSocketListeners(socket, msg.roomId);
@@ -353,15 +370,25 @@ async function handleSetFps(fps: StreamFps): Promise<OffscreenResponse> {
   return { ok: true };
 }
 
-async function routeMessage(msg: OffscreenRequest): Promise<OffscreenResponse> {
+type ExtendedOffscreenRequest =
+  | OffscreenRequest
+  | { target: "offscreen"; type: "OFFSCREEN_UPDATE_TOKEN"; accessToken?: string };
+
+async function routeMessage(msg: ExtendedOffscreenRequest): Promise<OffscreenResponse> {
   if (msg.type === "OFFSCREEN_START") return handleStart(msg);
   if (msg.type === "OFFSCREEN_SET_FPS") return handleSetFps(msg.fps);
+  if (msg.type === "OFFSCREEN_UPDATE_TOKEN") {
+    if (!hasStreamToken && typeof msg.accessToken === "string" && msg.accessToken.length > 0) {
+      activeAuthToken = msg.accessToken;
+    }
+    return { ok: true };
+  }
   teardown(true);
   return { ok: true };
 }
 
 chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
-  const msg = raw as OffscreenRequest | undefined;
+  const msg = raw as ExtendedOffscreenRequest | undefined;
   if (!msg || msg.target !== "offscreen" || typeof msg.type !== "string") return false;
 
   void routeMessage(msg)

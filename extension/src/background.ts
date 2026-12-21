@@ -231,6 +231,16 @@ async function routeMessage(msg: BridgeRequest): Promise<BridgeResponse> {
   }
   if (msg.type === "SYNC_HOST_CONTEXT") {
     await setHostContext(msg.context);
+    const session = await getSession();
+    if (session.active && msg.context?.accessToken && session.roomId === msg.context.roomId) {
+      void chrome.runtime
+        .sendMessage({
+          target: "offscreen",
+          type: "OFFSCREEN_UPDATE_TOKEN",
+          accessToken: msg.context.accessToken,
+        })
+        .catch(() => {});
+    }
     return { ok: true, type: "SYNC_HOST_CONTEXT" };
   }
   if (msg.type === "START_TAB_CAPTURE") {
