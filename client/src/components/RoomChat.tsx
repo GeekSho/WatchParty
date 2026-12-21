@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { SendHorizontal, Smile } from "lucide-react";
+import { SendHorizontal, Smile, UserPlus } from "lucide-react";
 import { socket } from "../lib/socket";
 import { supabase } from "../lib/supabase";
 import type { ChatMessage, Profile, Role } from "../types";
@@ -18,6 +18,7 @@ interface RoomChatProps {
   activeCount: number;
   typingNames: string[];
   systemLogs?: SystemLogEntry[];
+  onOpenInvite?: () => void;
 }
 
 const TYPING_STOP_MS = 2000;
@@ -65,6 +66,7 @@ export function RoomChat({
   activeCount,
   typingNames,
   systemLogs = [],
+  onOpenInvite,
 }: RoomChatProps) {
   const sender = senderEmail.split("@")[0] || "user";
   const selfProfile = resolveProfile(profiles, sender);
@@ -216,9 +218,21 @@ export function RoomChat({
 
   return (
     <aside className="flex flex-col flex-1 min-h-0 h-full bg-bg-surface/60 lg:border-l border-border-hairline overflow-hidden">
-      <div className="px-5 py-4 border-b border-border-hairline shrink-0">
-        <h2 className="text-[15px] font-semibold text-text-primary tracking-[-0.01em]">Room Chat</h2>
-        <p className="text-xs text-text-muted mt-0.5">{activeCount} active</p>
+      <div className="px-5 py-4 border-b border-border-hairline shrink-0 flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold text-text-primary tracking-[-0.01em]">Room Chat</h2>
+          <p className="text-xs text-text-muted mt-0.5">{activeCount} active</p>
+        </div>
+        {onOpenInvite && (
+          <button
+            type="button"
+            onClick={onOpenInvite}
+            className="h-8 shrink-0 px-3 rounded-lg border border-border-hairline bg-bg-base hover:border-champagne/50 hover:bg-bg-elevated text-xs font-medium text-text-primary inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-3.5 h-3.5 text-champagne" />
+            <span>Invite Friends</span>
+          </button>
+        )}
       </div>
 
       <div

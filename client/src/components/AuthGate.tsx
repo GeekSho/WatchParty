@@ -49,27 +49,82 @@ function EyeIcon({ visible }: { visible: boolean }) {
   );
 }
 
+type AuthMode = "signin" | "signup";
+
 export function AuthGate() {
+  const [mode, setMode] = useState<AuthMode>("signin");
+  const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setError(null);
-    setSubmitting(true);
+  const isSignUp = mode === "signup";
 
+  const switchMode = (next: AuthMode) => {
+    setMode(next);
+    setError(null);
+    setNotice(null);
+  };
+
+  const handleSignIn = async (trimmedEmail: string) => {
     const { error: authError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: trimmedEmail,
       password,
     });
-
     if (authError) {
       setError(authError.message);
       setSubmitting(false);
     }
+  };
+
+  const handleSignUp = async (trimmedEmail: string) => {
+    const trimmedUsername = username.trim();
+    if (!trimmedUsername) {
+      setError("Username is required.");
+      setSubmitting(false);
+      return;
+    }
+
+    const { data, error: authError } = await supabase.auth.signUp({
+      email: trimmedEmail,
+      password,
+    });
+    if (authError) {
+      setError(authError.message);
+      setSubmitting(false);
+      return;
+    }
+
+    if (data.user && data.session) {
+      const { error: profileError } = await supabase
+        .from("profiles")
+        .upsert({ id: data.user.id, email: trimmedEmail, username: trimmedUsername });
+      if (profileError) {
+        setError(profileError.message);
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    setNotice("Account created. Check your email to confirm your account, then sign in.");
+    setSubmitting(false);
+  };
+
+  const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    setSubmitting(true);
+
+    const trimmedEmail = email.trim();
+    if (isSignUp) {
+      await handleSignUp(trimmedEmail);
+      return;
+    }
+    await handleSignIn(trimmedEmail);
   };
 
   return (
@@ -93,7 +148,7 @@ export function AuthGate() {
             aria-hidden="true"
           />
           <span className="font-mono text-xs font-medium uppercase tracking-[0.2em] text-champagne/85 sm:text-[13px]">
-            SYNCED PRIVATE SCREENING
+            SYNCED WATCH ROOMS
           </span>
         </div>
       </header>
@@ -109,17 +164,55 @@ export function AuthGate() {
           >
             <div>
               <p className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.22em] text-champagne">
-                ROOM ACCESS
+                {isSignUp ? "CREATE ACCOUNT" : "ROOM ACCESS"}
               </p>
               <h1 className="mb-2.5 text-4xl font-bold tracking-tight text-text-primary">
-                Join the Room
+                {isSignUp ? "Join Flero" : "Welcome Back"}
               </h1>
-              <p className="mb-9 text-base font-normal text-text-secondary">
-                Grab your seat and enter to sync screens.
+              <p className="mb-6 text-base font-normal text-text-secondary">
+                {isSignUp
+                  ? "Create your account to host or join watch rooms."
+                  : "Sign in to open your watch rooms and stream live."}
               </p>
             </div>
 
-            <div className="space-y-6">
+            <div className="mb-7 grid grid-cols-2 rounded-xl border border-border-hairline bg-bg-surface p-1">
+              {(["signin", "signup"] as const).map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  onClick={() => switchMode(option)}
+                  className={`h-9 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                    mode === option
+                      ? "bg-alabaster text-bg-base"
+                      : "text-text-secondary hover:text-text-primary"
+                  }`}
+                >
+                  {option === "signin" ? "Sign In" : "Sign Up"}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-5">
+              {isSignUp && (
+                <div>
+                  <label htmlFor="auth-username" className={LABEL_CLASS}>
+                    USERNAME
+                  </label>
+                  <input
+                    id="auth-username"
+                    type="text"
+                    required
+                    maxLength={40}
+                    autoComplete="username"
+                    placeholder="alex"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              )}
+
               <div>
                 <label htmlFor="auth-email" className={LABEL_CLASS}>
                   EMAIL
@@ -145,7 +238,8 @@ export function AuthGate() {
                     id="auth-password"
                     type={showPassword ? "text" : "password"}
                     required
-                    autoComplete="current-password"
+                    minLength={isSignUp ? 6 : undefined}
+                    autoComplete={isSignUp ? "new-password" : "current-password"}
                     placeholder="••••••••"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -169,17 +263,21 @@ export function AuthGate() {
               </p>
             )}
 
+            {notice && <p className="mt-4 text-xs text-champagne">{notice}</p>}
+
             <button
               type="submit"
               disabled={submitting}
               className="flero-btn-sheen mt-7 h-[52px] w-full cursor-pointer rounded-xl bg-alabaster text-base font-semibold text-bg-base transition-all duration-200 hover:bg-alabaster-hover active:scale-[0.985] disabled:opacity-50"
             >
-              {submitting ? "Signing in..." : "Enter Room"}
+              {submitting
+                ? isSignUp
+                  ? "Creating account..."
+                  : "Signing in..."
+                : isSignUp
+                  ? "Create Account"
+                  : "Sign In"}
             </button>
-
-            <p className="mt-5 text-center font-mono text-xs uppercase tracking-[0.2em] text-text-muted">
-              INVITE ONLY
-            </p>
           </form>
         </div>
       </main>

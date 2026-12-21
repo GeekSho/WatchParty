@@ -15,6 +15,14 @@ interface ViewerReadyPayload {
   viewerSocketId?: unknown;
 }
 
+interface ViewerLeftPayload {
+  viewerSocketId?: unknown;
+}
+
+interface StreamErrorPayload {
+  message?: unknown;
+}
+
 interface SdpPayload {
   fromSocketId?: unknown;
   sdp?: unknown;
@@ -167,12 +175,14 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
           autoGainControl: false,
         },
         systemAudio: "include",
+        selfBrowserSurface: "exclude",
+        surfaceSwitching: "include",
         ...(controller ? { controller } : {}),
       } as DisplayMediaStreamOptions);
 
       if (controller) {
         try {
-          controller.setFocusBehavior("focus-capturing-application");
+          controller.setFocusBehavior("no-focus-change");
         } catch {
           // Ignore unsupported focus behavior on this browser/surface
         }
@@ -319,6 +329,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
         iceQueuesRef.current.clear();
         setStream(null);
         setIsLive(false);
+        setError(null);
         return;
       }
 
@@ -348,6 +359,39 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       void createHostPeer(payload.viewerSocketId);
     };
 
+    const onViewerLeft = (payload: ViewerLeftPayload) => {
+      const viewerId = typeof payload?.viewerSocketId === "string" ? payload.viewerSocketId : null;
+      if (!viewerId) return;
+      clearStatsTimer(viewerId);
+      const pc = hostPeersRef.current.get(viewerId);
+      if (pc) {
+        pc.close();
+        hostPeersRef.current.delete(viewerId);
+      }
+      iceQueuesRef.current.delete(viewerId);
+    };
+
+    const onRoomFull = (payload?: StreamErrorPayload) => {
+      const message =
+        typeof payload?.message === "string" && payload.message.trim()
+          ? payload.message.trim()
+          : "Room stream is full (max 5 viewers)";
+      viewerPcRef.current?.close();
+      viewerPcRef.current = null;
+      viewerHostIdRef.current = null;
+      setStream(null);
+      setError(message);
+    };
+
+    const onStreamRejected = (payload?: StreamErrorPayload) => {
+      const message =
+        typeof payload?.message === "string" && payload.message.trim()
+          ? payload.message.trim()
+          : "Another user is already streaming in this room.";
+      resetLocalState(false);
+      setError(message);
+    };
+
     const onOffer = async (payload: SdpPayload) => {
       if (isLocalHostRef.current) return;
       const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
@@ -360,7 +404,10 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
       pc.ontrack = (e) => {
         const incoming = e.streams[0];
-        if (incoming) setStream(incoming);
+        if (incoming) {
+          setError(null);
+          setStream(incoming);
+        }
       };
       pc.onicecandidate = (e) => {
         if (e.candidate) {
@@ -440,6 +487,9 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
     socket.on("webrtc:stream-state", onStreamState);
     socket.on("webrtc:viewer-ready", onViewerReady);
+    socket.on("webrtc:viewer-left", onViewerLeft);
+    socket.on("webrtc:room-full", onRoomFull);
+    socket.on("webrtc:stream-rejected", onStreamRejected);
     socket.on("webrtc:offer", onOffer);
     socket.on("webrtc:answer", onAnswer);
     socket.on("webrtc:ice-candidate", onIceCandidate);
@@ -450,6 +500,9 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     return () => {
       socket.off("webrtc:stream-state", onStreamState);
       socket.off("webrtc:viewer-ready", onViewerReady);
+      socket.off("webrtc:viewer-left", onViewerLeft);
+      socket.off("webrtc:room-full", onRoomFull);
+      socket.off("webrtc:stream-rejected", onStreamRejected);
       socket.off("webrtc:offer", onOffer);
       socket.off("webrtc:answer", onAnswer);
       socket.off("webrtc:ice-candidate", onIceCandidate);

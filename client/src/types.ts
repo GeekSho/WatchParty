@@ -18,6 +18,7 @@ export interface Profile {
 export interface Room {
   id: string;
   name: string;
+  invite_code: string;
   is_live: boolean;
   control_url: string | null;
   whep_url: string | null;

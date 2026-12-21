@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Maximize, Minimize, Volume1, Volume2, VolumeX } from "lucide-react";
-import { socket } from "../lib/socket";
-import type { Role } from "../types";
 
 interface VideoStageProps {
   stream: MediaStream | null;
@@ -11,44 +9,6 @@ interface VideoStageProps {
   error?: string | null;
   startStream: () => void;
   stopStream: () => void;
-  role: Role;
-  isController: boolean;
-  virtualCursor: { nx: number; ny: number };
-}
-
-interface VideoBox {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
-
-const KEY_TO_VK: Record<string, number> = {
-  Backspace: 0x08, Enter: 0x0d, Escape: 0x1b, " ": 0x20,
-  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
-  f: 0x46, j: 0x4a, k: 0x4b, l: 0x4c, m: 0x4d,
-};
-const CURSOR_PATH = "M0 0 L0 15 L4.2 11.2 L7.1 17.2 L9.3 16.1 L6.4 10.2 L12 10.2 Z";
-
-function computeVideoBox(video: HTMLVideoElement): VideoBox {
-  const rect = video.getBoundingClientRect();
-  if (!rect.width || !rect.height) return { left: 0, top: 0, width: 0, height: 0 };
-  const videoRatio = (video.videoWidth || rect.width) / (video.videoHeight || rect.height);
-  if (videoRatio > rect.width / rect.height) {
-    const height = rect.width / videoRatio;
-    return { left: 0, top: (rect.height - height) / 2, width: rect.width, height };
-  }
-  const width = rect.height * videoRatio;
-  return { left: (rect.width - width) / 2, top: 0, width, height: rect.height };
-}
-
-function getNormalizedPoint(video: HTMLVideoElement, cx: number, cy: number) {
-  const rect = video.getBoundingClientRect();
-  const box = computeVideoBox(video);
-  if (!box.width || !box.height) return null;
-  const nx = Math.min(Math.max((cx - rect.left - box.left) / box.width, 0), 1);
-  const ny = Math.min(Math.max((cy - rect.top - box.top) / box.height, 0), 1);
-  return { nx, ny };
 }
 
 function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
@@ -58,25 +18,22 @@ function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
 }
 
 export function VideoStage({
-  stream, isLive, isStarting, isLocalHost, error, startStream, stopStream, role, isController, virtualCursor,
+  stream,
+  isLive,
+  isStarting,
+  isLocalHost,
+  error,
+  startStream,
+  stopStream,
 }: VideoStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const lastMoveRef = useRef(0);
 
   const [muted, setMuted] = useState(true);
   const [volume, setVolume] = useState(0.8);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [videoBox, setVideoBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
-  const [portalActive, setPortalActive] = useState(false);
-  const [portalPos, setPortalPos] = useState<{ nx: number; ny: number } | null>(null);
 
-  const isHost = role === "host";
   const isStreamLive = isLive && stream !== null;
-  const showOverlay = !isStreamLive;
-  const canForwardInput = isStreamLive && isController && role === "guest";
-  const canEnterPortal = isStreamLive && isController && isHost && !portalActive;
-  const showPortal = isStreamLive && portalActive;
   const effectiveMuted = isLocalHost ? true : muted;
   const sliderPct = Math.round((effectiveMuted ? 0 : volume) * 100);
 
@@ -85,37 +42,6 @@ export function VideoStage({
     document.addEventListener("fullscreenchange", syncFs);
     return () => document.removeEventListener("fullscreenchange", syncFs);
   }, []);
-
-  useEffect(() => {
-    if (!isLive) return;
-    const onPortalState = (state: { active: boolean }) => {
-      setPortalActive(state.active);
-      if (!state.active) setPortalPos(null);
-    };
-    const onPortalCursor = (pos: { nx: number; ny: number }) => setPortalPos(pos);
-    socket.on("portal:state", onPortalState);
-    socket.on("portal:cursor", onPortalCursor);
-    return () => {
-      socket.off("portal:state", onPortalState);
-      socket.off("portal:cursor", onPortalCursor);
-      setPortalActive(false);
-      setPortalPos(null);
-    };
-  }, [isLive]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!isLive || !video) return;
-    const syncBox = () => setVideoBox(computeVideoBox(video));
-    syncBox();
-    const ro = new ResizeObserver(syncBox);
-    ro.observe(video);
-    video.addEventListener("loadedmetadata", syncBox);
-    return () => {
-      ro.disconnect();
-      video.removeEventListener("loadedmetadata", syncBox);
-    };
-  }, [isLive]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -141,40 +67,6 @@ export function VideoStage({
     video.volume = isLocalHost ? 0 : volume;
   }, [effectiveMuted, isLocalHost, volume, stream]);
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLVideoElement>) => {
-    if (!canForwardInput || !videoRef.current) return;
-    const now = performance.now();
-    if (now - lastMoveRef.current < 25) return;
-    lastMoveRef.current = now;
-    const point = getNormalizedPoint(videoRef.current, e.clientX, e.clientY);
-    if (point) socket.emit("input:move", point);
-  };
-
-  const handlePointerButton = (e: React.PointerEvent<HTMLVideoElement>, action: "down" | "up") => {
-    if (!canForwardInput || !videoRef.current) return;
-    if (action === "down") containerRef.current?.focus();
-    const point = getNormalizedPoint(videoRef.current, e.clientX, e.clientY);
-    const button = e.pointerType !== "touch" && e.button === 2 ? "right" : "left";
-    socket.emit("input:click", { button, action, ...(point ?? {}) });
-  };
-
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!canForwardInput) return;
-    const vk = KEY_TO_VK[e.key] ?? KEY_TO_VK[e.key.toLowerCase()];
-    if (!vk) return;
-    e.preventDefault();
-    socket.emit("input:key", { vk });
-  };
-
-  const handleVideoClick = (e: React.MouseEvent<HTMLVideoElement>) => {
-    if (!canEnterPortal || !videoRef.current) return;
-    const rect = videoRef.current.getBoundingClientRect();
-    const point = getNormalizedPoint(videoRef.current, e.clientX, e.clientY);
-    if (!point) return;
-    const dpr = window.devicePixelRatio || 1;
-    socket.emit("portal:enter", { nx: point.nx, ny: point.ny, stageW: rect.width * dpr, stageH: rect.height * dpr });
-  };
-
   const handleFullscreen = () => {
     const el = containerRef.current;
     if (!el) return;
@@ -182,66 +74,48 @@ export function VideoStage({
     else void el.requestFullscreen();
   };
 
-  const offlineCopy = isHost
-    ? "Start broadcasting when you're ready to watch."
-    : "Waiting for the host to start the broadcast.";
+  const overlayTitle = error
+    ? isLive
+      ? "Unable to join stream"
+      : "Stream offline"
+    : isLive
+      ? "Connecting to stream..."
+      : "Stream offline";
+
+  const overlayCopy = error
+    ? error
+    : isLive
+      ? "Establishing peer-to-peer connection with the host."
+      : "Start sharing your screen when you're ready to watch together.";
 
   return (
     <section className="shrink-0 lg:flex-1 min-h-0 p-3 sm:p-4 lg:p-5 flex flex-col">
       <div className="lg:flex-1 min-h-0 rounded-2xl bg-[#000000] border border-border-hairline overflow-hidden flex flex-col flero-form-in">
         <div
           ref={containerRef}
-          tabIndex={0}
-          onKeyDown={handleKeyDown}
-          className="relative aspect-video lg:aspect-auto lg:flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden outline-none"
+          className="relative aspect-video lg:aspect-auto lg:flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden"
         >
           <video
             ref={videoRef}
             autoPlay
             muted={effectiveMuted}
             playsInline
-            onClick={handleVideoClick}
-            onPointerMove={handlePointerMove}
-            onPointerDown={(e) => handlePointerButton(e, "down")}
-            onPointerUp={(e) => handlePointerButton(e, "up")}
-            onContextMenu={(e) => e.preventDefault()}
-            onWheel={(e) => canForwardInput && socket.emit("input:scroll", { deltaY: -Math.sign(e.deltaY) * 120 })}
-            className={`w-full h-full object-contain ${isController ? "cursor-crosshair" : "cursor-default"}`}
+            className="w-full h-full object-contain"
           />
 
-          {showPortal && (
-            <div className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full border border-border-hairline bg-bg-base/80 px-3 py-1 text-[11px] font-medium text-text-primary">
-              Controlling Display 2 · Press F2 to exit
-            </div>
-          )}
-
-          {showPortal && portalPos && videoBox.width > 0 && (
-            <svg
-              aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" overflow="visible"
-              style={{ transform: `translate3d(${videoBox.left + portalPos.nx * videoBox.width}px, ${videoBox.top + portalPos.ny * videoBox.height}px, 0)` }}
-              className="pointer-events-none absolute top-0 left-0 drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
-            >
-              <path d={CURSOR_PATH} fill="#f2f1ec" stroke="#111110" strokeWidth="1.5" strokeLinejoin="round" />
-            </svg>
-          )}
-
-          {isController && videoBox.width > 0 && (
-            <div style={{ left: videoBox.left, top: videoBox.top, width: videoBox.width, height: videoBox.height }} className="pointer-events-none absolute lg:hidden">
-              <svg
-                aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" overflow="visible"
-                style={{ left: `${virtualCursor.nx * 100}%`, top: `${virtualCursor.ny * 100}%` }}
-                className="absolute drop-shadow-[0_1px_2px_rgba(0,0,0,0.75)]"
-              >
-                <path d={CURSOR_PATH} fill="#f2f1ec" stroke="#111110" strokeWidth="1.5" strokeLinejoin="round" />
-              </svg>
-            </div>
-          )}
-
-          {showOverlay && (
+          {!isStreamLive && (
             <div className="absolute inset-0 bg-black flex flex-col items-center justify-center px-6 text-center flero-form-in">
-              <p className="text-xl font-semibold tracking-[-0.02em] text-text-primary">Stream offline</p>
-              <p className="text-sm text-text-secondary mt-1.5 max-w-xs">{error ?? offlineCopy}</p>
-              {isHost && (
+              <p className="text-xl font-semibold tracking-[-0.02em] text-text-primary">
+                {overlayTitle}
+              </p>
+              <p
+                className={`text-sm mt-1.5 max-w-sm ${
+                  error ? "text-live" : "text-text-secondary"
+                }`}
+              >
+                {overlayCopy}
+              </p>
+              {!isLive && (
                 <button
                   type="button"
                   disabled={isStarting}
@@ -288,7 +162,7 @@ export function VideoStage({
           </div>
 
           <div className="flex items-center gap-3">
-            {isHost && isStreamLive && (
+            {isLocalHost && isStreamLive && (
               <button
                 type="button"
                 onClick={stopStream}
