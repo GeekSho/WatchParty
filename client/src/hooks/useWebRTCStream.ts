@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
+import { setExtensionStreamFps, stopExtensionSession } from "../lib/extensionBridge";
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -9,6 +10,7 @@ const ICE_SERVERS: RTCIceServer[] = [
 interface StreamStatePayload {
   isLive?: unknown;
   hostSocketId?: unknown;
+  hostUserId?: unknown;
 }
 
 interface ViewerReadyPayload {
@@ -132,21 +134,30 @@ function stopMediaTracks(media: MediaStream | null, onEnded: () => void): void {
   }
 }
 
-export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRTCStreamResult {
+export function useWebRTCStream(
+  socket: Socket,
+  roomId: string | null,
+  currentUserId: string | null,
+): UseWebRTCStreamResult {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [isLive, setIsLive] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
-  const [isLocalHost, setIsLocalHost] = useState(false);
-  const [captureMode, setCaptureMode] = useState<CaptureMode>(null);
+  const [isDisplayHost, setIsDisplayHost] = useState(false);
+  const [isOffscreenHost, setIsOffscreenHost] = useState(false);
   const [fps, setFpsState] = useState<30 | 60>(30);
   const [error, setError] = useState<string | null>(null);
 
+  const isLocalHost = isDisplayHost || isOffscreenHost;
+  const captureMode: CaptureMode = isOffscreenHost ? "tab" : isDisplayHost ? "display" : null;
+
   const localStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const isLocalHostRef = useRef(false);
+  const isDisplayHostRef = useRef(false);
+  const isOffscreenHostRef = useRef(false);
   const isStartingRef = useRef(false);
   const fpsRef = useRef<30 | 60>(30);
   const roomIdRef = useRef<string | null>(roomId);
+  const currentUserIdRef = useRef<string | null>(currentUserId);
   const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const statsTimersRef = useRef<Map<string, number>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
@@ -157,6 +168,15 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
   useEffect(() => {
     roomIdRef.current = roomId;
   }, [roomId]);
+
+  useEffect(() => {
+    currentUserIdRef.current = currentUserId;
+  }, [currentUserId]);
+
+  const setOffscreenHostFlag = useCallback((next: boolean) => {
+    isOffscreenHostRef.current = next;
+    setIsOffscreenHost(next);
+  }, []);
 
   const closeAllPeers = useCallback(() => {
     for (const timer of statsTimersRef.current.values()) window.clearInterval(timer);
@@ -176,22 +196,24 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
   const resetLocalState = useCallback(
     (emitStop: boolean) => {
-      const wasHost = isLocalHostRef.current;
+      const wasDisplayHost = isDisplayHostRef.current;
+      const wasOffscreenHost = isOffscreenHostRef.current;
       stopMediaTracks(localStreamRef.current, stopRef.current);
       localStreamRef.current = null;
       closeAudioContext();
-      isLocalHostRef.current = false;
+      isDisplayHostRef.current = false;
+      isOffscreenHostRef.current = false;
       isStartingRef.current = false;
       closeAllPeers();
-      if (emitStop && wasHost && socket.connected) {
+      if (emitStop && wasDisplayHost && !wasOffscreenHost && socket.connected) {
         socket.emit("webrtc:stop-stream", { roomId: roomIdRef.current });
       }
       fpsRef.current = 30;
       setStream(null);
-      setIsLocalHost(false);
+      setIsDisplayHost(false);
+      setIsOffscreenHost(false);
       setIsLive(false);
       setIsStarting(false);
-      setCaptureMode(null);
       setFpsState(30);
     },
     [closeAllPeers, closeAudioContext, socket],
@@ -199,15 +221,28 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
   const stopStream = useCallback(() => {
     setError(null);
+    if (isOffscreenHostRef.current) {
+      void stopExtensionSession();
+      if (socket.connected && roomIdRef.current) {
+        socket.emit("webrtc:stop-stream", { roomId: roomIdRef.current });
+      }
+      setOffscreenHostFlag(false);
+      closeAllPeers();
+      setStream(null);
+      setIsLive(false);
+      fpsRef.current = 30;
+      setFpsState(30);
+      return;
+    }
     resetLocalState(true);
-  }, [resetLocalState]);
+  }, [closeAllPeers, resetLocalState, setOffscreenHostFlag, socket]);
 
   useEffect(() => {
     stopRef.current = stopStream;
   }, [stopStream]);
 
   const activateLocalStream = useCallback(
-    (media: MediaStream, activeRoom: string, mode: Exclude<CaptureMode, null>) => {
+    (media: MediaStream, activeRoom: string) => {
       const videoTrack = media.getVideoTracks()[0];
       if (videoTrack) {
         videoTrack.contentHint = "motion";
@@ -215,21 +250,27 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       }
       closeAllPeers();
       localStreamRef.current = media;
-      isLocalHostRef.current = true;
+      isDisplayHostRef.current = true;
+      setOffscreenHostFlag(false);
       fpsRef.current = 30;
       setStream(media);
-      setIsLocalHost(true);
+      setIsDisplayHost(true);
       setIsLive(true);
-      setCaptureMode(mode);
       setFpsState(30);
       socket.emit("webrtc:start-stream", { roomId: activeRoom });
     },
-    [closeAllPeers, socket],
+    [closeAllPeers, setOffscreenHostFlag, socket],
   );
 
   const setFps = useCallback(async (nextFps: 30 | 60) => {
+    if (isOffscreenHostRef.current) {
+      fpsRef.current = nextFps;
+      setFpsState(nextFps);
+      await setExtensionStreamFps(nextFps);
+      return;
+    }
     const videoTrack = localStreamRef.current?.getVideoTracks()[0];
-    if (!isLocalHostRef.current || !videoTrack) return;
+    if (!isDisplayHostRef.current || !videoTrack) return;
     fpsRef.current = nextFps;
     setFpsState(nextFps);
     await videoTrack.applyConstraints({ frameRate: { ideal: nextFps, max: nextFps } }).catch(() => {});
@@ -240,7 +281,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
   const startStream = useCallback(async () => {
     const activeRoom = roomIdRef.current;
-    if (!activeRoom || isLocalHostRef.current || isStartingRef.current) return;
+    if (!activeRoom || isDisplayHostRef.current || isOffscreenHostRef.current || isStartingRef.current) return;
     isStartingRef.current = true;
     setIsStarting(true);
     setError(null);
@@ -281,7 +322,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
         return;
       }
 
-      activateLocalStream(media, activeRoom, "display");
+      activateLocalStream(media, activeRoom);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Screen capture cancelled.";
       setError(message);
@@ -294,7 +335,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
   const startTabCaptureStream = useCallback(
     async (streamId: string) => {
       const activeRoom = roomIdRef.current;
-      if (!activeRoom || isLocalHostRef.current || isStartingRef.current) return;
+      if (!activeRoom || isDisplayHostRef.current || isOffscreenHostRef.current || isStartingRef.current) return;
       isStartingRef.current = true;
       setIsStarting(true);
       setError(null);
@@ -339,7 +380,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
           audioCtxRef.current = ctx;
         }
 
-        activateLocalStream(media, activeRoom, "tab");
+        activateLocalStream(media, activeRoom);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Tab capture failed.";
         setError(message);
@@ -367,7 +408,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
     const createHostPeer = async (viewerSocketId: string) => {
       const media = localStreamRef.current;
-      if (!isLocalHostRef.current || !media) return;
+      if (!isDisplayHostRef.current || !media) return;
 
       clearStatsTimer(viewerSocketId);
       hostPeersRef.current.get(viewerSocketId)?.close();
@@ -441,12 +482,14 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     const onStreamState = (payload: StreamStatePayload) => {
       const live = Boolean(payload?.isLive);
       const hostSocketId = typeof payload?.hostSocketId === "string" ? payload.hostSocketId : null;
+      const hostUserId = typeof payload?.hostUserId === "string" ? payload.hostUserId : null;
 
       if (!live || !hostSocketId) {
-        if (isLocalHostRef.current) {
+        if (isDisplayHostRef.current) {
           resetLocalState(false);
           return;
         }
+        setOffscreenHostFlag(false);
         viewerPcRef.current?.close();
         viewerPcRef.current = null;
         viewerHostIdRef.current = null;
@@ -460,11 +503,14 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       setIsLive(true);
       if (hostSocketId === socket.id) return;
 
-      if (isLocalHostRef.current) {
+      const isOffscreen = Boolean(currentUserIdRef.current && hostUserId === currentUserIdRef.current);
+      setOffscreenHostFlag(isOffscreen);
+
+      if (isDisplayHostRef.current) {
         stopMediaTracks(localStreamRef.current, stopRef.current);
         localStreamRef.current = null;
-        isLocalHostRef.current = false;
-        setIsLocalHost(false);
+        isDisplayHostRef.current = false;
+        setIsDisplayHost(false);
       }
 
       const activePc = viewerPcRef.current;
@@ -517,7 +563,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     };
 
     const onOffer = async (payload: SdpPayload) => {
-      if (isLocalHostRef.current) return;
+      if (isDisplayHostRef.current) return;
       const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
       if (!fromId || !isSdpInit(payload?.sdp)) return;
 
@@ -600,7 +646,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     const onIceCandidate = (payload: IcePayload) => {
       const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
       if (!fromId || !isIceInit(payload?.candidate)) return;
-      const pc = isLocalHostRef.current
+      const pc = isDisplayHostRef.current
         ? hostPeersRef.current.get(fromId) ?? null
         : viewerHostIdRef.current === fromId
           ? viewerPcRef.current
@@ -638,9 +684,16 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       socket.off("webrtc:answer", onAnswer);
       socket.off("webrtc:ice-candidate", onIceCandidate);
       socket.off("connect", requestState);
+      if (isOffscreenHostRef.current) {
+        closeAllPeers();
+        setOffscreenHostFlag(false);
+        setStream(null);
+        setIsLive(false);
+        return;
+      }
       resetLocalState(true);
     };
-  }, [resetLocalState, roomId, socket]);
+  }, [closeAllPeers, resetLocalState, roomId, setOffscreenHostFlag, socket]);
 
   return {
     stream,

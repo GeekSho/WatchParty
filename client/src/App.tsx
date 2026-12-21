@@ -11,6 +11,7 @@ import { Trackpad } from "./components/Trackpad";
 import { VideoStage } from "./components/VideoStage";
 import { useRemoteControl } from "./hooks/useRemoteControl";
 import { useWebRTCStream } from "./hooks/useWebRTCStream";
+import { API_BASE } from "./lib/config";
 import { socket } from "./lib/socket";
 import { supabase } from "./lib/supabase";
 import type { Profile, Room } from "./types";
@@ -225,7 +226,7 @@ export default function App() {
     startTabCaptureStream,
     setFps,
     stopStream,
-  } = useWebRTCStream(socket, activeRoomId);
+  } = useWebRTCStream(socket, activeRoomId, session?.user.id ?? null);
 
   const viewerName = session
     ? profiles[session.user.id]?.username?.trim() || (session.user.email ?? "Viewer").split("@")[0]
@@ -250,6 +251,8 @@ export default function App() {
   } = useRemoteControl({
     socket,
     roomId: activeRoomId,
+    accessToken: session?.access_token ?? null,
+    serverUrl: API_BASE,
     stream,
     isLive,
     isLocalHost,

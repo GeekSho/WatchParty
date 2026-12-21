@@ -6,6 +6,7 @@ import {
   dispatchExtensionInput,
   onExtensionEvent,
   pingExtension,
+  syncExtensionHostContext,
   type RemoteInputEvent,
 } from "../lib/extensionBridge";
 
@@ -21,6 +22,8 @@ export interface PublicControlState {
 export interface UseRemoteControlParams {
   socket: Socket;
   roomId: string | null;
+  accessToken: string | null;
+  serverUrl: string;
   stream: MediaStream | null;
   isLive: boolean;
   isLocalHost: boolean;
@@ -88,13 +91,11 @@ function getStreamAspect(media: MediaStream | null): number {
   return 16 / 9;
 }
 
-function isRemoteInput(value: unknown): value is RemoteInputEvent {
-  return typeof value === "object" && value !== null && "kind" in value;
-}
-
 export function useRemoteControl({
   socket,
   roomId,
+  accessToken,
+  serverUrl,
   stream,
   isLive,
   isLocalHost,
@@ -113,8 +114,6 @@ export function useRemoteControl({
   const pendingMoveRef = useRef<RemoteInputEvent | null>(null);
   const moveTimerRef = useRef<number | null>(null);
   const lastMoveAtRef = useRef(0);
-  const wasHostReadyRef = useRef(false);
-  const lastControllerRef = useRef<string | null>(null);
   const hostAttachInFlightRef = useRef(false);
   const latestRef = useRef({
     roomId,
@@ -157,6 +156,11 @@ export function useRemoteControl({
   }, []);
 
   useEffect(() => {
+    if (!extensionInstalled || !roomId || !accessToken || !serverUrl) return;
+    void syncExtensionHostContext({ roomId, serverUrl, accessToken });
+  }, [accessToken, extensionInstalled, roomId, serverUrl]);
+
+  useEffect(() => {
     return onExtensionEvent((event, payload) => {
       const ctx = latestRef.current;
       if (event === "TAB_CAPTURE_READY") {
@@ -193,20 +197,13 @@ export function useRemoteControl({
       if (!next || next.roomId !== roomId) return;
       setControlState(next);
     };
-    const onInput = (payload?: { input?: unknown }) => {
-      const ctx = latestRef.current;
-      if (!ctx.isLocalHost || ctx.captureMode !== "tab") return;
-      if (isRemoteInput(payload?.input)) dispatchExtensionInput(payload.input);
-    };
 
     socket.on("control:state", onState);
-    socket.on("control:input", onInput);
     socket.on("connect", requestState);
     if (socket.connected) socket.emit("control:request-state", { roomId });
 
     return () => {
       socket.off("control:state", onState);
-      socket.off("control:input", onInput);
       socket.off("connect", requestState);
     };
   }, [roomId, socket]);
@@ -215,62 +212,31 @@ export function useRemoteControl({
 
   useEffect(() => {
     if (hostControlReady) {
-      wasHostReadyRef.current = true;
       setControlError(null);
-      if (socket.connected && roomId) {
-        socket.emit("control:host-ready", { roomId, ready: true });
-      }
       return;
     }
-    if (wasHostReadyRef.current && isLocalHost) {
-      wasHostReadyRef.current = false;
-      setHostSelfControl(false);
-      if (socket.connected && roomId) {
-        socket.emit("control:host-ready", { roomId, ready: false });
+    setHostSelfControl((prev) => {
+      if (prev && latestRef.current.controllerSocketId === null) {
+        void detachExtensionControl();
       }
-      void detachExtensionControl();
-    } else if (!hostControlReady) {
-      setHostSelfControl(false);
-    }
-  }, [hostControlReady, isLocalHost, roomId, socket]);
+      return false;
+    });
+  }, [hostControlReady]);
 
   useEffect(() => {
     return () => {
-      if (wasHostReadyRef.current) {
-        wasHostReadyRef.current = false;
-        if (socket.connected && latestRef.current.roomId) {
-          socket.emit("control:host-ready", { roomId: latestRef.current.roomId, ready: false });
-        }
+      const ctx = latestRef.current;
+      if (ctx.hostSelfControl && ctx.controllerSocketId === null) {
         void detachExtensionControl();
       }
     };
-  }, [socket]);
+  }, []);
 
   useEffect(() => {
-    if (!isLocalHost || captureMode !== "tab") {
-      lastControllerRef.current = null;
-      return;
+    if (isLocalHost && captureMode === "tab" && controlState.controllerSocketId) {
+      setHostSelfControl(false);
     }
-    const nextController = controlState.controllerSocketId;
-    if (nextController === lastControllerRef.current) return;
-    lastControllerRef.current = nextController;
-
-    if (!nextController) {
-      if (!latestRef.current.hostSelfControl) void detachExtensionControl();
-      return;
-    }
-
-    setHostSelfControl(false);
-    let cancelled = false;
-    void attachExtensionControl(getStreamAspect(latestRef.current.stream)).then((res) => {
-      if (cancelled || res.ok) return;
-      socket.emit("control:revoke", { roomId });
-      setControlError(res.error ?? "Could not attach debugger to this tab.");
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [captureMode, controlState.controllerSocketId, isLocalHost, roomId, socket]);
+  }, [captureMode, controlState.controllerSocketId, isLocalHost]);
 
   const isController = Boolean(socket.id && controlState.controllerSocketId === socket.id);
   const canControlVideo = isController || (isLocalHost && hostSelfControl && captureMode === "tab");

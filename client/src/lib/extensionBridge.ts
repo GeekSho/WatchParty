@@ -36,27 +36,42 @@ export interface TextInputEvent {
 
 export type RemoteInputEvent = MouseInputEvent | KeyInputEvent | TextInputEvent;
 
+export interface HostContext {
+  roomId: string;
+  serverUrl: string;
+  accessToken: string;
+}
+
 export interface ExtensionSessionState {
   active: boolean;
   targetTabId: number | null;
   targetTitle: string | null;
   consumerTabId: number | null;
+  roomId: string | null;
   debuggerAttached: boolean;
+  fps: 30 | 60;
 }
 
 export type BridgeRequest =
   | { type: "PING" }
+  | { type: "SYNC_HOST_CONTEXT"; context: HostContext | null }
   | { type: "START_TAB_CAPTURE"; targetTabId: number; targetTitle?: string | null }
+  | { type: "SET_STREAM_FPS"; fps: 30 | 60 }
   | { type: "ATTACH_CONTROL"; targetTabId?: number; streamAspect?: number }
   | { type: "DETACH_CONTROL" }
   | { type: "DISPATCH_INPUT"; input: RemoteInputEvent }
   | { type: "GET_STATE" }
+  | { type: "STOP_SESSION" }
   | { type: "KILL_SWITCH" };
 
 export type BridgeResponse =
   | { ok: true; type: "PING"; version: string }
-  | { ok: true; type: "START_TAB_CAPTURE" | "ATTACH_CONTROL" | "DETACH_CONTROL" | "GET_STATE"; state: ExtensionSessionState }
-  | { ok: true; type: "DISPATCH_INPUT" | "KILL_SWITCH" }
+  | {
+      ok: true;
+      type: "START_TAB_CAPTURE" | "ATTACH_CONTROL" | "DETACH_CONTROL" | "GET_STATE" | "SET_STREAM_FPS";
+      state: ExtensionSessionState;
+    }
+  | { ok: true; type: "SYNC_HOST_CONTEXT" | "DISPATCH_INPUT" | "STOP_SESSION" | "KILL_SWITCH" }
   | { ok: false; error: string };
 
 export type ExtensionEventName = "TAB_CAPTURE_READY" | "CONTROL_DETACHED" | "SESSION_ENDED";
@@ -178,6 +193,33 @@ export function dispatchExtensionInput(input: RemoteInputEvent): void {
     { channel: REQ_CHANNEL, id: crypto.randomUUID(), payload: { type: "DISPATCH_INPUT", input } },
     window.location.origin,
   );
+}
+
+export async function syncExtensionHostContext(context: HostContext | null): Promise<boolean> {
+  try {
+    const res = await sendExtensionRequest({ type: "SYNC_HOST_CONTEXT", context });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function setExtensionStreamFps(fps: 30 | 60): Promise<boolean> {
+  try {
+    const res = await sendExtensionRequest({ type: "SET_STREAM_FPS", fps });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function stopExtensionSession(): Promise<boolean> {
+  try {
+    const res = await sendExtensionRequest({ type: "STOP_SESSION" });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function killExtensionSession(): Promise<void> {

@@ -148,6 +148,10 @@ export function VideoStage({
       return;
     }
     if (video.srcObject !== stream) video.srcObject = stream;
+    if (isLocalHost) {
+      video.muted = true;
+      video.volume = 0;
+    }
     void video.play().catch((err: unknown) => {
       if (err instanceof DOMException && err.name === "NotAllowedError" && !video.muted) {
         video.muted = true;
@@ -155,7 +159,7 @@ export function VideoStage({
         void video.play().catch(() => {});
       }
     });
-  }, [stream]);
+  }, [isLocalHost, stream]);
 
   useEffect(() => {
     const video = videoRef.current;
