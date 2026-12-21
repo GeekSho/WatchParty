@@ -19,10 +19,7 @@ interface TargetAttachedParams {
 const CDP_VERSION = "1.3";
 const VIEWPORT_TTL_MS = 2000;
 const CURSOR_ID = "__flero_cdp_cursor";
-const CURSOR_SVG =
-  '<svg width="20" height="20" viewBox="0 0 20 20" fill="none" style="display:block">' +
-  '<path d="M0 0L0 15.5L4.3 11.4L7.7 17.8L10.1 16.5L6.7 10.2L12.6 9.8L0 0Z" ' +
-  'fill="#F2F1EC" stroke="#0A0A0B" stroke-width="1.5" stroke-linejoin="round"/></svg>';
+const CURSOR_PATH = "M0 0 L0 16 L4.5 12.2 L7.6 18.5 L10 17.3 L6.9 11 L13 11 Z";
 const BLOCKED_PRIMARY_KEYS = new Set(["w", "l", "t", "n", "q", "r"]);
 const BLOCKED_DEVTOOLS_KEYS = new Set(["i", "j", "c"]);
 const RESTRICTED_PREFIXES = ["chrome://", "chrome-extension://"];
@@ -102,16 +99,30 @@ async function sendCommand<T = void>(
 function updateInTabCursor(tabId: number, x: number, y: number, pressed?: boolean): void {
   const scale = pressed ? " scale(0.9)" : "";
   const expression = `(() => {
-    const host = document.fullscreenElement || document.documentElement;
-    if (!host) return;
+    const root = document.fullscreenElement || document.documentElement;
+    if (!root) return;
     let el = document.getElementById(${JSON.stringify(CURSOR_ID)});
     if (!el) {
       el = document.createElement("div");
       el.id = ${JSON.stringify(CURSOR_ID)};
       el.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;will-change:transform;transform-origin:0 0;";
-      el.innerHTML = ${JSON.stringify(CURSOR_SVG)};
+      const ns = "http://www.w3.org/2000/svg";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "20");
+      svg.setAttribute("height", "20");
+      svg.setAttribute("viewBox", "0 0 20 20");
+      svg.setAttribute("fill", "none");
+      svg.style.display = "block";
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", ${JSON.stringify(CURSOR_PATH)});
+      path.setAttribute("fill", "#F2F1EC");
+      path.setAttribute("stroke", "#0A0A0B");
+      path.setAttribute("stroke-width", "1.4");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(path);
+      el.appendChild(svg);
     }
-    if (el.parentNode !== host) host.appendChild(el);
+    if (el.parentNode !== root) root.appendChild(el);
     el.style.transform = "translate3d(${x}px,${y}px,0)${scale}";
   })()`;
   sendCommand(tabId, "Runtime.evaluate", { expression, silent: true }).catch(() => {});
@@ -136,9 +147,47 @@ export function syncDetached(tabId: number): void {
   heldModifiers.clear();
 }
 
+async function readInnerViewport(tabId: number): Promise<Viewport | null> {
+  try {
+    const res = await sendCommand<{ result?: { value?: Partial<Viewport> } }>(
+      tabId,
+      "Runtime.evaluate",
+      {
+        expression: "({ width: window.innerWidth, height: window.innerHeight })",
+        returnByValue: true,
+        silent: true,
+      },
+    );
+    const value = res.result?.value;
+    if (
+      !value ||
+      typeof value.width !== "number" ||
+      typeof value.height !== "number" ||
+      !Number.isFinite(value.width) ||
+      !Number.isFinite(value.height) ||
+      value.width <= 0 ||
+      value.height <= 0
+    ) {
+      return null;
+    }
+    return {
+      width: Math.max(1, Math.round(value.width)),
+      height: Math.max(1, Math.round(value.height)),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function refreshViewport(tabId: number): Promise<Viewport> {
+  const inner = await readInnerViewport(tabId);
+  if (inner) {
+    viewport = inner;
+    lastViewportAt = Date.now();
+    return inner;
+  }
   const metrics = await sendCommand<LayoutMetricsResult>(tabId, "Page.getLayoutMetrics");
-  const rect = metrics.cssVisualViewport ?? metrics.cssLayoutViewport;
+  const rect = metrics.cssLayoutViewport ?? metrics.cssVisualViewport;
   const next: Viewport = {
     width: Math.max(1, Math.round(rect?.clientWidth ?? 1)),
     height: Math.max(1, Math.round(rect?.clientHeight ?? 1)),

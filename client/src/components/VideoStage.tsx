@@ -215,7 +215,7 @@ export function VideoStage({
   };
 
   const handleKey = (kind: "keydown" | "keyup", e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!canControl) return;
+    if (!canControl || e.key === "F2") return;
     if (!(e.key === "Escape" && isFullscreen)) e.preventDefault();
     sendInput({
       kind,
@@ -282,17 +282,19 @@ export function VideoStage({
               width="20"
               height="20"
               viewBox="0 0 20 20"
+              fill="none"
               aria-hidden="true"
-              className="pointer-events-none absolute top-0 left-0 z-10 lg:hidden"
+              className="pointer-events-none absolute top-0 left-0 z-10 m-0 p-0 lg:hidden"
               style={{
+                display: "block",
                 transform: `translate3d(${videoRect.offsetX + virtualCursor.nx * videoRect.renderW}px, ${videoRect.offsetY + virtualCursor.ny * videoRect.renderH}px, 0)`,
               }}
             >
               <path
-                d="M1 1L1 15.5L5 11.8L8.4 18.2L10.6 17L7.3 10.6L12.5 10.6L1 1Z"
+                d="M0 0 L0 16 L4.5 12.2 L7.6 18.5 L10 17.3 L6.9 11 L13 11 Z"
                 fill="#F2F1EC"
                 stroke="#0A0A0B"
-                strokeWidth="1.5"
+                strokeWidth="1.4"
                 strokeLinejoin="round"
               />
             </svg>

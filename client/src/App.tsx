@@ -349,6 +349,30 @@ export default function App() {
   const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
 
   useEffect(() => {
+    if (!isLocalHost || !isLive || captureMode !== "tab") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "F2") return;
+      if (hostSelfControl) {
+        e.preventDefault();
+        disableHostSelfControl();
+      } else if (controlState.controllerSocketId) {
+        e.preventDefault();
+        revokeControl();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [
+    isLocalHost,
+    isLive,
+    captureMode,
+    hostSelfControl,
+    controlState.controllerSocketId,
+    disableHostSelfControl,
+    revokeControl,
+  ]);
+
+  useEffect(() => {
     if (!activeRoomId || !isLive) return;
     const heartbeat = window.setInterval(() => {
       void supabase
