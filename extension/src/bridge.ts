@@ -16,14 +16,31 @@ interface BackgroundEventMessage {
 
 const ORIGIN = window.location.origin;
 
-window.addEventListener("message", (event: MessageEvent<unknown>) => {
+function onWindowMessage(event: MessageEvent<unknown>): void {
   if (event.source !== window || event.origin !== ORIGIN) return;
   const data = event.data as Partial<PageRequestMessage> | null;
   if (!data || data.channel !== "flero-ext-req" || typeof data.id !== "string") return;
 
   const { id, payload } = data;
+  if (!chrome.runtime?.id) {
+    window.removeEventListener("message", onWindowMessage);
+    window.postMessage(
+      {
+        channel: "flero-ext-res",
+        id,
+        response: {
+          ok: false,
+          error: "Extension reloaded. Refresh this Flero tab.",
+        } satisfies BridgeErrorResponse,
+      },
+      ORIGIN,
+    );
+    return;
+  }
+
   try {
     chrome.runtime.sendMessage(payload, (response: unknown) => {
+      if (!chrome.runtime?.id) return;
       const err = chrome.runtime.lastError?.message;
       const result: unknown = err
         ? ({ ok: false, error: err } satisfies BridgeErrorResponse)
@@ -37,7 +54,9 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
     };
     window.postMessage({ channel: "flero-ext-res", id, response: result }, ORIGIN);
   }
-});
+}
+
+window.addEventListener("message", onWindowMessage);
 
 chrome.runtime.onMessage.addListener((raw: unknown) => {
   const msg = raw as Partial<BackgroundEventMessage> | null;
