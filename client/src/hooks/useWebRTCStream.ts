@@ -1,0 +1,462 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Socket } from "socket.io-client";
+
+const ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun1.l.google.com:19302" },
+];
+
+interface StreamStatePayload {
+  isLive?: unknown;
+  hostSocketId?: unknown;
+}
+
+interface ViewerReadyPayload {
+  viewerSocketId?: unknown;
+}
+
+interface SdpPayload {
+  fromSocketId?: unknown;
+  sdp?: unknown;
+}
+
+interface IcePayload {
+  fromSocketId?: unknown;
+  candidate?: unknown;
+}
+
+type FocusBehavior = "focus-capturing-application" | "focus-captured-surface" | "no-focus-change";
+interface CaptureControllerLike {
+  setFocusBehavior(behavior: FocusBehavior): void;
+}
+type CaptureControllerCtor = new () => CaptureControllerLike;
+
+export interface UseWebRTCStreamResult {
+  stream: MediaStream | null;
+  isLive: boolean;
+  isStarting: boolean;
+  isLocalHost: boolean;
+  error: string | null;
+  startStream: () => Promise<void>;
+  stopStream: () => void;
+}
+
+async function flushIceQueue(
+  pc: RTCPeerConnection,
+  peerId: string,
+  queues: Map<string, RTCIceCandidateInit[]>,
+): Promise<void> {
+  const pending = queues.get(peerId);
+  if (!pending?.length) return;
+  queues.delete(peerId);
+  for (const candidate of pending) {
+    try {
+      await pc.addIceCandidate(new RTCIceCandidate(candidate));
+    } catch {
+      // Ignore stale or incompatible ICE candidates
+    }
+  }
+}
+
+function queueIceCandidate(
+  peerId: string,
+  candidate: RTCIceCandidateInit,
+  queues: Map<string, RTCIceCandidateInit[]>,
+): void {
+  const list = queues.get(peerId);
+  if (list) list.push(candidate);
+  else queues.set(peerId, [candidate]);
+}
+
+function isSdpInit(value: unknown): value is RTCSessionDescriptionInit {
+  return typeof value === "object" && value !== null && "type" in value && "sdp" in value;
+}
+
+function isIceInit(value: unknown): value is RTCIceCandidateInit {
+  return typeof value === "object" && value !== null && "candidate" in value;
+}
+
+function stopMediaTracks(media: MediaStream | null, onEnded: () => void): void {
+  if (!media) return;
+  for (const track of media.getTracks()) {
+    track.removeEventListener("ended", onEnded);
+    track.stop();
+  }
+}
+
+export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRTCStreamResult {
+  const [stream, setStream] = useState<MediaStream | null>(null);
+  const [isLive, setIsLive] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
+  const [isLocalHost, setIsLocalHost] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const isLocalHostRef = useRef(false);
+  const roomIdRef = useRef<string | null>(roomId);
+  const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const statsTimersRef = useRef<Map<string, number>>(new Map());
+  const viewerPcRef = useRef<RTCPeerConnection | null>(null);
+  const viewerHostIdRef = useRef<string | null>(null);
+  const iceQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const stopRef = useRef<() => void>(() => undefined);
+
+  useEffect(() => {
+    roomIdRef.current = roomId;
+  }, [roomId]);
+
+  const closeAllPeers = useCallback(() => {
+    for (const timer of statsTimersRef.current.values()) window.clearInterval(timer);
+    statsTimersRef.current.clear();
+    for (const pc of hostPeersRef.current.values()) pc.close();
+    hostPeersRef.current.clear();
+    viewerPcRef.current?.close();
+    viewerPcRef.current = null;
+    viewerHostIdRef.current = null;
+    iceQueuesRef.current.clear();
+  }, []);
+
+  const resetLocalState = useCallback(
+    (emitStop: boolean) => {
+      const wasHost = isLocalHostRef.current;
+      stopMediaTracks(localStreamRef.current, stopRef.current);
+      localStreamRef.current = null;
+      isLocalHostRef.current = false;
+      closeAllPeers();
+      if (emitStop && wasHost && socket.connected) {
+        socket.emit("webrtc:stop-stream", { roomId: roomIdRef.current });
+      }
+      setStream(null);
+      setIsLocalHost(false);
+      setIsLive(false);
+      setIsStarting(false);
+    },
+    [closeAllPeers, socket],
+  );
+
+  const stopStream = useCallback(() => {
+    setError(null);
+    resetLocalState(true);
+  }, [resetLocalState]);
+
+  useEffect(() => {
+    stopRef.current = stopStream;
+  }, [stopStream]);
+
+  const startStream = useCallback(async () => {
+    const activeRoom = roomIdRef.current;
+    if (!activeRoom || isLocalHostRef.current) return;
+    setIsStarting(true);
+    setError(null);
+
+    try {
+      const controllerCtor =
+        "CaptureController" in window
+          ? (window as Window & { CaptureController?: CaptureControllerCtor }).CaptureController
+          : undefined;
+      const controller = controllerCtor ? new controllerCtor() : undefined;
+      const media = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1920, max: 1920 },
+          height: { ideal: 1080, max: 1080 },
+          frameRate: { ideal: 30, max: 30 },
+        },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
+        systemAudio: "include",
+        ...(controller ? { controller } : {}),
+      } as DisplayMediaStreamOptions);
+
+      if (controller) {
+        try {
+          controller.setFocusBehavior("focus-capturing-application");
+        } catch {
+          // Ignore unsupported focus behavior on this browser/surface
+        }
+      }
+
+      if (roomIdRef.current !== activeRoom) {
+        stopMediaTracks(media, stopRef.current);
+        return;
+      }
+
+      const videoTrack = media.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.contentHint = "detail";
+        videoTrack.addEventListener("ended", stopRef.current);
+      }
+
+      closeAllPeers();
+      localStreamRef.current = media;
+      isLocalHostRef.current = true;
+      setStream(media);
+      setIsLocalHost(true);
+      setIsLive(true);
+      socket.emit("webrtc:start-stream", { roomId: activeRoom });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Screen capture cancelled.";
+      setError(message);
+    } finally {
+      setIsStarting(false);
+    }
+  }, [closeAllPeers, socket]);
+
+  useEffect(() => {
+    if (!roomId) {
+      resetLocalState(true);
+      return;
+    }
+
+    const clearStatsTimer = (peerId: string) => {
+      const timer = statsTimersRef.current.get(peerId);
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        statsTimersRef.current.delete(peerId);
+      }
+    };
+
+    const createHostPeer = async (viewerSocketId: string) => {
+      const media = localStreamRef.current;
+      if (!isLocalHostRef.current || !media) return;
+
+      clearStatsTimer(viewerSocketId);
+      hostPeersRef.current.get(viewerSocketId)?.close();
+      iceQueuesRef.current.delete(viewerSocketId);
+
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      hostPeersRef.current.set(viewerSocketId, pc);
+
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit("webrtc:ice-candidate", {
+            targetSocketId: viewerSocketId,
+            candidate: e.candidate.toJSON(),
+          });
+        }
+      };
+      pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        if (state === "failed" || state === "disconnected") {
+          console.warn(`[webrtc] host iceConnectionState=${state} peer=${viewerSocketId}`);
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (hostPeersRef.current.get(viewerSocketId) !== pc) return;
+        if (pc.connectionState === "connected") {
+          clearStatsTimer(viewerSocketId);
+          const timer = window.setInterval(() => {
+            void pc.getStats().then((stats) => {
+              stats.forEach((report) => {
+                if (report.type === "outbound-rtp" && report.kind === "video") {
+                  console.log(
+                    "[WebRTC Quality]",
+                    `${report.frameWidth}x${report.frameHeight} @ ${report.framesPerSecond ?? 0}fps | limit: ${report.qualityLimitationReason}`,
+                  );
+                }
+              });
+            });
+          }, 5000);
+          statsTimersRef.current.set(viewerSocketId, timer);
+          return;
+        }
+        if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
+        clearStatsTimer(viewerSocketId);
+        pc.close();
+        hostPeersRef.current.delete(viewerSocketId);
+        iceQueuesRef.current.delete(viewerSocketId);
+      };
+
+      for (const track of media.getTracks()) pc.addTrack(track, media);
+
+      const videoSender = pc.getSenders().find((s) => s.track?.kind === "video");
+      if (videoSender) {
+        const params = videoSender.getParameters();
+        if (!params.encodings?.length) params.encodings = [{}];
+        params.encodings[0].maxBitrate = 5_000_000;
+        params.encodings[0].maxFramerate = 30;
+        params.encodings[0].scaleResolutionDownBy = 1;
+        params.degradationPreference = "maintain-resolution";
+        try {
+          await videoSender.setParameters(params);
+        } catch (err) {
+          console.warn("[webrtc] setParameters failed:", err);
+        }
+      }
+
+      try {
+        const offer = await pc.createOffer();
+        if (hostPeersRef.current.get(viewerSocketId) !== pc) return;
+        await pc.setLocalDescription(offer);
+        if (pc.localDescription) {
+          socket.emit("webrtc:offer", {
+            targetSocketId: viewerSocketId,
+            sdp: pc.localDescription,
+          });
+        }
+      } catch {
+        pc.close();
+        if (hostPeersRef.current.get(viewerSocketId) === pc) {
+          hostPeersRef.current.delete(viewerSocketId);
+        }
+      }
+    };
+
+    const onStreamState = (payload: StreamStatePayload) => {
+      const live = Boolean(payload?.isLive);
+      const hostSocketId = typeof payload?.hostSocketId === "string" ? payload.hostSocketId : null;
+
+      if (!live || !hostSocketId) {
+        if (isLocalHostRef.current) {
+          resetLocalState(false);
+          return;
+        }
+        viewerPcRef.current?.close();
+        viewerPcRef.current = null;
+        viewerHostIdRef.current = null;
+        iceQueuesRef.current.clear();
+        setStream(null);
+        setIsLive(false);
+        return;
+      }
+
+      setIsLive(true);
+      if (hostSocketId === socket.id) return;
+
+      if (isLocalHostRef.current) {
+        stopMediaTracks(localStreamRef.current, stopRef.current);
+        localStreamRef.current = null;
+        isLocalHostRef.current = false;
+        setIsLocalHost(false);
+      }
+
+      const activePc = viewerPcRef.current;
+      const hasLivePc =
+        viewerHostIdRef.current === hostSocketId &&
+        activePc !== null &&
+        activePc.connectionState !== "failed" &&
+        activePc.connectionState !== "closed";
+      if (!hasLivePc) {
+        socket.emit("webrtc:viewer-ready", { roomId });
+      }
+    };
+
+    const onViewerReady = (payload: ViewerReadyPayload) => {
+      if (typeof payload?.viewerSocketId !== "string" || !payload.viewerSocketId) return;
+      void createHostPeer(payload.viewerSocketId);
+    };
+
+    const onOffer = async (payload: SdpPayload) => {
+      if (isLocalHostRef.current) return;
+      const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
+      if (!fromId || !isSdpInit(payload?.sdp)) return;
+
+      viewerPcRef.current?.close();
+      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      viewerPcRef.current = pc;
+      viewerHostIdRef.current = fromId;
+
+      pc.ontrack = (e) => {
+        const incoming = e.streams[0];
+        if (incoming) setStream(incoming);
+      };
+      pc.onicecandidate = (e) => {
+        if (e.candidate) {
+          socket.emit("webrtc:ice-candidate", {
+            targetSocketId: fromId,
+            candidate: e.candidate.toJSON(),
+          });
+        }
+      };
+      pc.oniceconnectionstatechange = () => {
+        const state = pc.iceConnectionState;
+        if (state === "failed" || state === "disconnected") {
+          console.warn(`[webrtc] viewer iceConnectionState=${state} host=${fromId}`);
+        }
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
+        if (viewerPcRef.current !== pc) return;
+        pc.close();
+        viewerPcRef.current = null;
+        viewerHostIdRef.current = null;
+        setStream(null);
+      };
+
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        await flushIceQueue(pc, fromId, iceQueuesRef.current);
+        const answer = await pc.createAnswer();
+        if (viewerPcRef.current !== pc) return;
+        await pc.setLocalDescription(answer);
+        if (pc.localDescription) {
+          socket.emit("webrtc:answer", {
+            targetSocketId: fromId,
+            sdp: pc.localDescription,
+          });
+        }
+      } catch {
+        if (viewerPcRef.current === pc) {
+          pc.close();
+          viewerPcRef.current = null;
+          viewerHostIdRef.current = null;
+        }
+      }
+    };
+
+    const onAnswer = async (payload: SdpPayload) => {
+      const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
+      if (!fromId || !isSdpInit(payload?.sdp)) return;
+      const pc = hostPeersRef.current.get(fromId);
+      if (!pc) return;
+      try {
+        await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
+        await flushIceQueue(pc, fromId, iceQueuesRef.current);
+      } catch {
+        // Ignore late or duplicate answer
+      }
+    };
+
+    const onIceCandidate = (payload: IcePayload) => {
+      const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
+      if (!fromId || !isIceInit(payload?.candidate)) return;
+      const pc = isLocalHostRef.current
+        ? hostPeersRef.current.get(fromId) ?? null
+        : viewerHostIdRef.current === fromId
+          ? viewerPcRef.current
+          : null;
+      if (!pc || !pc.remoteDescription) {
+        queueIceCandidate(fromId, payload.candidate, iceQueuesRef.current);
+        return;
+      }
+      void pc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => undefined);
+    };
+
+    const requestState = () => {
+      socket.emit("webrtc:request-state", { roomId });
+    };
+
+    socket.on("webrtc:stream-state", onStreamState);
+    socket.on("webrtc:viewer-ready", onViewerReady);
+    socket.on("webrtc:offer", onOffer);
+    socket.on("webrtc:answer", onAnswer);
+    socket.on("webrtc:ice-candidate", onIceCandidate);
+    socket.on("connect", requestState);
+
+    if (socket.connected) requestState();
+
+    return () => {
+      socket.off("webrtc:stream-state", onStreamState);
+      socket.off("webrtc:viewer-ready", onViewerReady);
+      socket.off("webrtc:offer", onOffer);
+      socket.off("webrtc:answer", onAnswer);
+      socket.off("webrtc:ice-candidate", onIceCandidate);
+      socket.off("connect", requestState);
+      resetLocalState(true);
+    };
+  }, [resetLocalState, roomId, socket]);
+
+  return { stream, isLive, isStarting, isLocalHost, error, startStream, stopStream };
+}

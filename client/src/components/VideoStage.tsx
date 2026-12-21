@@ -1,26 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Maximize, Minimize, Volume1, Volume2, VolumeX } from "lucide-react";
-import { WHEP_URL } from "../lib/config";
 import { socket } from "../lib/socket";
-import type { FpsMode, Role, Room } from "../types";
-
-export type StreamStatus = "connecting" | "live" | "offline";
+import type { Role } from "../types";
 
 interface VideoStageProps {
-  room: Room;
-  onToggleLive: (live: boolean) => void;
+  stream: MediaStream | null;
+  isLive: boolean;
+  isStarting: boolean;
+  isLocalHost: boolean;
+  error?: string | null;
+  startStream: () => void;
+  stopStream: () => void;
   role: Role;
-  fps: FpsMode;
   isController: boolean;
   virtualCursor: { nx: number; ny: number };
-  reconnectSignal?: number;
-  onStatusChange?: (status: StreamStatus) => void;
 }
-
-type LowLatencyReceiver = RTCRtpReceiver & {
-  playoutDelayHint?: number;
-  jitterBufferTarget?: number;
-};
 
 interface VideoBox {
   left: number;
@@ -34,40 +28,7 @@ const KEY_TO_VK: Record<string, number> = {
   ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
   f: 0x46, j: 0x4a, k: 0x4b, l: 0x4c, m: 0x4d,
 };
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: "stun:stun.l.google.com:19302" }];
 const CURSOR_PATH = "M0 0 L0 15 L4.2 11.2 L7.1 17.2 L9.3 16.1 L6.4 10.2 L12 10.2 Z";
-
-function parseIceServers(header: string | null): RTCIceServer[] {
-  if (!header) return [];
-  const servers: RTCIceServer[] = [];
-  for (const entry of header.split(/,(?=\s*<)/)) {
-    const url = entry.match(/<([^>]+)>/)?.[1]?.trim();
-    if (!url || !/;\s*rel=["']?ice-server["']?/i.test(entry)) continue;
-    const server: RTCIceServer = { urls: url };
-    const user = entry.match(/;\s*username=(?:"([^"]*)"|([^;\s]*))/i);
-    const cred = entry.match(/;\s*credential=(?:"([^"]*)"|([^;\s]*))/i);
-    if (user?.[1] ?? user?.[2]) server.username = user[1] ?? user[2];
-    if (cred?.[1] ?? cred?.[2]) server.credential = cred[1] ?? cred[2];
-    servers.push(server);
-  }
-  return servers;
-}
-
-function waitForIceGathering(pc: RTCPeerConnection, timeoutMs = 2000): Promise<void> {
-  if (pc.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timer);
-      pc.removeEventListener("icegatheringstatechange", onState);
-      resolve();
-    };
-    const onState = () => {
-      if (pc.iceGatheringState === "complete") finish();
-    };
-    const timer = window.setTimeout(finish, timeoutMs);
-    pc.addEventListener("icegatheringstatechange", onState);
-  });
-}
 
 function computeVideoBox(video: HTMLVideoElement): VideoBox {
   const rect = video.getBoundingClientRect();
@@ -97,37 +58,27 @@ function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
 }
 
 export function VideoStage({
-  room, onToggleLive, role, fps, isController, virtualCursor, reconnectSignal = 0, onStatusChange,
+  stream, isLive, isStarting, isLocalHost, error, startStream, stopStream, role, isController, virtualCursor,
 }: VideoStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const pcRef = useRef<RTCPeerConnection | null>(null);
-  const resourceUrlRef = useRef<string | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
-  const prevFpsRef = useRef<FpsMode>(fps);
   const lastMoveRef = useRef(0);
 
-  const [status, setStatus] = useState<StreamStatus>("offline");
   const [muted, setMuted] = useState(true);
   const [volume, setVolume] = useState(0.8);
-  const [attempt, setAttempt] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [videoBox, setVideoBox] = useState<VideoBox>({ left: 0, top: 0, width: 0, height: 0 });
   const [portalActive, setPortalActive] = useState(false);
   const [portalPos, setPortalPos] = useState<{ nx: number; ny: number } | null>(null);
 
-  const isLive = room.is_live;
-  const whepUrl = room.whep_url || WHEP_URL;
-  const canForwardInput = isController && role === "guest";
-  const canEnterPortal = isController && role === "host" && isLive && !portalActive;
-  const effectiveStatus: StreamStatus = isLive ? status : "offline";
-  const showPortal = isLive && portalActive;
-  const effectiveMuted = role === "host" ? true : muted;
+  const isHost = role === "host";
+  const isStreamLive = isLive && stream !== null;
+  const showOverlay = !isStreamLive;
+  const canForwardInput = isStreamLive && isController && role === "guest";
+  const canEnterPortal = isStreamLive && isController && isHost && !portalActive;
+  const showPortal = isStreamLive && portalActive;
+  const effectiveMuted = isLocalHost ? true : muted;
   const sliderPct = Math.round((effectiveMuted ? 0 : volume) * 100);
-
-  useEffect(() => {
-    onStatusChange?.(effectiveStatus);
-  }, [effectiveStatus, onStatusChange]);
 
   useEffect(() => {
     const syncFs = () => setIsFullscreen(document.fullscreenElement === containerRef.current);
@@ -152,20 +103,6 @@ export function VideoStage({
     };
   }, [isLive]);
 
-  const teardown = useCallback(() => {
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-      retryTimerRef.current = null;
-    }
-    pcRef.current?.close();
-    pcRef.current = null;
-    if (resourceUrlRef.current) {
-      const url = resourceUrlRef.current;
-      resourceUrlRef.current = null;
-      void fetch(url, { method: "DELETE" }).catch(() => undefined);
-    }
-  }, []);
-
   useEffect(() => {
     const video = videoRef.current;
     if (!isLive || !video) return;
@@ -181,85 +118,28 @@ export function VideoStage({
   }, [isLive]);
 
   useEffect(() => {
-    if (prevFpsRef.current === fps) return;
-    prevFpsRef.current = fps;
-    if (!isLive) return;
-    const timer = window.setTimeout(() => setAttempt((prev) => prev + 1), 600);
-    return () => window.clearTimeout(timer);
-  }, [fps, isLive]);
-
-  useEffect(() => {
-    if (!isLive) {
-      teardown();
-      if (videoRef.current) videoRef.current.srcObject = null;
+    const video = videoRef.current;
+    if (!video) return;
+    if (!stream) {
+      video.srcObject = null;
       return;
     }
-    let cancelled = false;
-    teardown();
-
-    const scheduleRetry = () => {
-      if (cancelled || retryTimerRef.current !== null) return;
-      setStatus("offline");
-      retryTimerRef.current = window.setTimeout(() => {
-        retryTimerRef.current = null;
-        setAttempt((prev) => prev + 1);
-      }, 2000);
-    };
-
-    const start = async () => {
-      setStatus("connecting");
-      const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
-      pcRef.current = pc;
-      pc.addTransceiver("video", { direction: "recvonly" });
-      pc.addTransceiver("audio", { direction: "recvonly" });
-      pc.ontrack = (event) => {
-        const receiver = event.receiver as LowLatencyReceiver;
-        if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
-        if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
-        const stream = event.streams[0];
-        if (videoRef.current && stream && videoRef.current.srcObject !== stream) {
-          videoRef.current.srcObject = stream;
-        }
-      };
-      pc.onconnectionstatechange = () => {
-        if (cancelled) return;
-        if (pc.connectionState === "connected") setStatus("live");
-        else if (pc.connectionState === "failed" || pc.connectionState === "disconnected" || pc.connectionState === "closed") {
-          scheduleRetry();
-        }
-      };
-      try {
-        await pc.setLocalDescription(await pc.createOffer());
-        await waitForIceGathering(pc);
-        if (cancelled || !pc.localDescription) return;
-        const res = await fetch(whepUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/sdp" },
-          body: pc.localDescription.sdp,
-        });
-        if (!res.ok) throw new Error(`WHEP failed: ${res.status}`);
-        const location = res.headers.get("Location");
-        if (location) resourceUrlRef.current = new URL(location, whepUrl).toString();
-        const extra = parseIceServers(res.headers.get("Link"));
-        if (extra.length > 0) {
-          try { pc.setConfiguration({ iceServers: [...DEFAULT_ICE_SERVERS, ...extra] }); } catch { /* ignore */ }
-        }
-        const answerSdp = await res.text();
-        if (!cancelled) await pc.setRemoteDescription({ type: "answer", sdp: answerSdp });
-      } catch {
-        scheduleRetry();
+    if (video.srcObject !== stream) video.srcObject = stream;
+    void video.play().catch((err: unknown) => {
+      if (err instanceof DOMException && err.name === "NotAllowedError" && !video.muted) {
+        video.muted = true;
+        setMuted(true);
+        void video.play().catch(() => {});
       }
-    };
-    void start();
-    return () => { cancelled = true; teardown(); };
-  }, [attempt, reconnectSignal, room.id, isLive, teardown, whepUrl]);
+    });
+  }, [stream]);
 
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.muted = effectiveMuted;
-    video.volume = volume;
-  }, [effectiveMuted, volume, isLive]);
+    video.volume = isLocalHost ? 0 : volume;
+  }, [effectiveMuted, isLocalHost, volume, stream]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLVideoElement>) => {
     if (!canForwardInput || !videoRef.current) return;
@@ -271,9 +151,11 @@ export function VideoStage({
   };
 
   const handlePointerButton = (e: React.PointerEvent<HTMLVideoElement>, action: "down" | "up") => {
-    if (!canForwardInput) return;
+    if (!canForwardInput || !videoRef.current) return;
     if (action === "down") containerRef.current?.focus();
-    socket.emit("input:click", { button: e.button === 2 ? "right" : "left", action });
+    const point = getNormalizedPoint(videoRef.current, e.clientX, e.clientY);
+    const button = e.pointerType !== "touch" && e.button === 2 ? "right" : "left";
+    socket.emit("input:click", { button, action, ...(point ?? {}) });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -300,10 +182,6 @@ export function VideoStage({
     else void el.requestFullscreen();
   };
 
-  const isHost = role === "host";
-  const isStreamLive = isLive && effectiveStatus === "live";
-  const isStarting = isLive && effectiveStatus !== "live";
-  const showOverlay = !isStreamLive;
   const offlineCopy = isHost
     ? "Start broadcasting when you're ready to watch."
     : "Waiting for the host to start the broadcast.";
@@ -320,7 +198,7 @@ export function VideoStage({
           <video
             ref={videoRef}
             autoPlay
-            muted
+            muted={effectiveMuted}
             playsInline
             onClick={handleVideoClick}
             onPointerMove={handlePointerMove}
@@ -362,12 +240,12 @@ export function VideoStage({
           {showOverlay && (
             <div className="absolute inset-0 bg-black flex flex-col items-center justify-center px-6 text-center flero-form-in">
               <p className="text-xl font-semibold tracking-[-0.02em] text-text-primary">Stream offline</p>
-              <p className="text-sm text-text-secondary mt-1.5 max-w-xs">{offlineCopy}</p>
+              <p className="text-sm text-text-secondary mt-1.5 max-w-xs">{error ?? offlineCopy}</p>
               {isHost && (
                 <button
                   type="button"
                   disabled={isStarting}
-                  onClick={() => onToggleLive(true)}
+                  onClick={startStream}
                   className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
                 >
                   {isStarting ? "Starting..." : "Start Stream"}
@@ -381,10 +259,10 @@ export function VideoStage({
           <div className="flex items-center gap-3">
             <button
               type="button"
-              disabled={role === "host"}
+              disabled={isLocalHost}
               onClick={() => setMuted((prev) => !prev)}
               aria-label={effectiveMuted ? "Unmute" : "Mute"}
-              title={role === "host" ? "Host preview muted to prevent echo" : undefined}
+              title={isLocalHost ? "Host preview muted to prevent echo" : undefined}
               className="text-text-secondary hover:text-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <VolumeIcon muted={effectiveMuted} volume={volume} />
@@ -394,11 +272,12 @@ export function VideoStage({
               min={0}
               max={1}
               step={0.05}
-              disabled={role === "host"}
+              disabled={isLocalHost}
               value={effectiveMuted ? 0 : volume}
               aria-label="Volume"
-              title={role === "host" ? "Host preview muted to prevent echo" : undefined}
+              title={isLocalHost ? "Host preview muted to prevent echo" : undefined}
               onChange={(e) => {
+                if (isLocalHost) return;
                 const next = Number(e.target.value);
                 setVolume(next);
                 if (next > 0 && muted) setMuted(false);
@@ -412,7 +291,7 @@ export function VideoStage({
             {isHost && isStreamLive && (
               <button
                 type="button"
-                onClick={() => onToggleLive(false)}
+                onClick={stopStream}
                 className="h-9 px-4 rounded-lg bg-bg-surface border border-border-hairline hover:border-border-strong hover:bg-bg-elevated text-sm font-medium text-text-primary transition-all duration-150 active:scale-[0.98] cursor-pointer flero-control-in"
               >
                 Stop Stream

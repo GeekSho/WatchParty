@@ -7,10 +7,11 @@ import { RoomChat, type SystemLogEntry } from "./components/RoomChat";
 import { RoomHeader } from "./components/RoomHeader";
 import { RoomSettingsModal } from "./components/RoomSettingsModal";
 import { Trackpad } from "./components/Trackpad";
-import { VideoStage, type StreamStatus } from "./components/VideoStage";
+import { VideoStage } from "./components/VideoStage";
+import { useWebRTCStream } from "./hooks/useWebRTCStream";
 import { socket } from "./lib/socket";
 import { supabase } from "./lib/supabase";
-import type { ControlState, FpsMode, Profile, Role, Room } from "./types";
+import type { ControlState, Profile, Role, Room } from "./types";
 
 function indexProfiles(rows: Profile[]): Record<string, Profile> {
   const map: Record<string, Profile> = {};
@@ -28,6 +29,7 @@ const INITIAL_CONTROL: ControlState = {
   controllerId: null,
   pendingRequestId: null,
 };
+const EMPTY_LOGS: SystemLogEntry[] = [];
 
 function resolveInitialRole(email?: string): Role {
   const saved = localStorage.getItem("wp:role");
@@ -70,19 +72,14 @@ export default function App() {
   const [connected, setConnected] = useState(socket.connected);
   const [socketId, setSocketId] = useState<string | null>(socket.id ?? null);
   const [controlState, setControlState] = useState<ControlState>(INITIAL_CONTROL);
-  const [fps, setFps] = useState<FpsMode>(30);
-  const [fpsSwitching, setFpsSwitching] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>("chat");
-  const [reconnectSignal, setReconnectSignal] = useState(0);
   const [virtualCursor, setVirtualCursor] = useState({ nx: 0.5, ny: 0.5 });
   const [chatReady, setChatReady] = useState(false);
   const [profiles, setProfiles] = useState<Record<string, Profile>>({});
   const [roomSettingsOpen, setRoomSettingsOpen] = useState(false);
   const [activeCount, setActiveCount] = useState(1);
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
-  const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>([]);
   const typingTimersRef = useRef<Map<string, number>>(new Map());
-  const prevStreamStatusRef = useRef<StreamStatus | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -166,8 +163,16 @@ export default function App() {
   }, [userId, pendingRoomId]);
 
   const activeRoomId = activeRoom?.id ?? null;
-  const activeRoomLive = activeRoom?.is_live ?? false;
   const activeRoomLastActive = activeRoom?.last_active_at ?? null;
+  const {
+    stream,
+    isLive,
+    isStarting,
+    isLocalHost,
+    error: streamError,
+    startStream,
+    stopStream,
+  } = useWebRTCStream(socket, activeRoomId);
 
   const clearTypingTimers = useCallback(() => {
     for (const timer of typingTimersRef.current.values()) window.clearTimeout(timer);
@@ -178,19 +183,15 @@ export default function App() {
     clearTypingTimers();
     setTypingUsers({});
     setActiveCount(1);
-    setSystemLogs([]);
-    prevStreamStatusRef.current = null;
   }, [clearTypingTimers]);
 
   useEffect(() => {
     if (!activeRoomId) {
       clearTypingTimers();
-      prevStreamStatusRef.current = null;
       return;
     }
 
     const timers = typingTimersRef.current;
-    prevStreamStatusRef.current = null;
 
     const clearAllTyping = () => {
       clearTypingTimers();
@@ -263,27 +264,6 @@ export default function App() {
     };
   }, [activeRoomId, userId, clearTypingTimers]);
 
-  const handleStreamStatusChange = useCallback(
-    (next: StreamStatus) => {
-      const prev = prevStreamStatusRef.current;
-      prevStreamStatusRef.current = next;
-      if (!activeRoomLive || prev === next || prev === null || next !== "offline") return;
-      const text = "Stream disconnected · Retrying...";
-      setSystemLogs((logs) => {
-        if (logs[logs.length - 1]?.text === text) return logs;
-        return [
-          ...logs,
-          {
-            id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            text,
-            createdAt: new Date().toISOString(),
-          },
-        ];
-      });
-    },
-    [activeRoomLive],
-  );
-
   const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
 
   useEffect(() => {
@@ -306,7 +286,7 @@ export default function App() {
   }, [activeRoomId]);
 
   useEffect(() => {
-    if (!activeRoomId || !activeRoomLive) return;
+    if (!activeRoomId || !isLive) return;
     const heartbeat = window.setInterval(() => {
       void supabase
         .from("rooms")
@@ -314,10 +294,10 @@ export default function App() {
         .eq("id", activeRoomId);
     }, 60_000);
     return () => window.clearInterval(heartbeat);
-  }, [activeRoomId, activeRoomLive]);
+  }, [activeRoomId, isLive]);
 
   useEffect(() => {
-    if (!activeRoomId || activeRoomLive || !activeRoomLastActive) return;
+    if (!activeRoomId || isLive || !activeRoomLastActive) return;
     const checkIdle = () => {
       if (Date.now() - Date.parse(activeRoomLastActive) < 5 * 60_000) return;
       void supabase.rpc("enter_room", { p_room_id: activeRoomId, p_idle_minutes: 5 });
@@ -327,7 +307,7 @@ export default function App() {
     };
     const timer = window.setInterval(checkIdle, 30_000);
     return () => window.clearInterval(timer);
-  }, [activeRoomId, activeRoomLive, activeRoomLastActive]);
+  }, [activeRoomId, isLive, activeRoomLastActive]);
 
   useEffect(() => {
     if (!activeRoomId) return;
@@ -349,7 +329,6 @@ export default function App() {
             prev.id === next.id &&
             prev.name === next.name &&
             prev.is_live === next.is_live &&
-            prev.whep_url === next.whep_url &&
             prev.cover_url === next.cover_url &&
             prev.created_by === next.created_by &&
             prev.session_started_at === next.session_started_at
@@ -390,15 +369,10 @@ export default function App() {
         return next;
       });
     };
-    const onObsFps = (next: FpsMode) => {
-      setFps(next);
-      setFpsSwitching(false);
-    };
 
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("control:state", onControlState);
-    socket.on("obs:fps", onObsFps);
 
     if (socket.connected) onConnect();
 
@@ -406,7 +380,6 @@ export default function App() {
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("control:state", onControlState);
-      socket.off("obs:fps", onObsFps);
     };
   }, [role]);
 
@@ -414,13 +387,6 @@ export default function App() {
     setRole(nextRole);
     localStorage.setItem("wp:role", nextRole);
     if (socket.connected) socket.emit("role:register", { role: nextRole });
-  };
-
-  const handleFpsChange = (nextFps: FpsMode) => {
-    if (role !== "host" || nextFps === fps || fpsSwitching) return;
-    setFpsSwitching(true);
-    socket.emit("obs:set-fps", { fps: nextFps });
-    window.setTimeout(() => setFpsSwitching(false), 6000);
   };
 
   const handleSelectRoom = (room: Room) => {
@@ -435,22 +401,6 @@ export default function App() {
     setPendingRoomId(null);
     setActiveRoom(null);
     syncRoomUrl(null);
-  };
-
-  const handleToggleLive = async (live: boolean) => {
-    if (!activeRoom || role !== "host") return;
-    if (live) setFps(30);
-    const now = new Date().toISOString();
-    const updates = live
-      ? { is_live: true, session_started_at: now, last_active_at: now }
-      : { is_live: false, session_started_at: null, last_active_at: now };
-    const { data, error } = await supabase
-      .from("rooms")
-      .update(updates)
-      .eq("id", activeRoom.id)
-      .select("*")
-      .single();
-    if (!error && data) setActiveRoom(data as Room);
   };
 
   const handleProfileSaved = (saved: Profile) => {
@@ -497,7 +447,7 @@ export default function App() {
       profiles={profiles}
       activeCount={activeCount}
       typingNames={typingNames}
-      systemLogs={systemLogs}
+      systemLogs={EMPTY_LOGS}
     />
   ) : (
     <aside className="flex-1 min-h-0 bg-bg-surface/60 lg:border-l border-border-hairline" />
@@ -507,14 +457,14 @@ export default function App() {
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-bg-base text-text-primary">
       <RoomHeader
         roomName={activeRoom.name}
-        isLive={activeRoom.is_live}
+        isLive={isLive}
         onBack={handleBack}
         onSignOut={() => void supabase.auth.signOut()}
         role={role}
         onRoleChange={handleRoleChange}
-        fps={fps}
-        fpsSwitching={fpsSwitching}
-        onFpsChange={handleFpsChange}
+        fps={30}
+        fpsSwitching={false}
+        onFpsChange={() => undefined}
         connected={connected}
         isHost={isHost}
         isController={isController}
@@ -523,20 +473,30 @@ export default function App() {
         onRequestControl={() => socket.emit("control:request")}
         onRespondControl={(accept) => socket.emit("control:respond", { accept })}
         onTakeBack={() => socket.emit("control:takeback")}
-        onReconnectStream={() => setReconnectSignal((prev) => prev + 1)}
+        onReconnectStream={() => {
+          if (!activeRoomId || isLocalHost) return;
+          socket.emit(isLive ? "webrtc:viewer-ready" : "webrtc:request-state", {
+            roomId: activeRoomId,
+          });
+        }}
         onOpenRoomSettings={() => setRoomSettingsOpen(true)}
       />
 
       <main className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_380px] overflow-hidden">
         <VideoStage
-          room={activeRoom}
-          onToggleLive={(live) => void handleToggleLive(live)}
+          stream={stream}
+          isLive={isLive}
+          isStarting={isStarting}
+          isLocalHost={isLocalHost}
+          error={streamError}
+          startStream={() => {
+            if (role === "host" && socket.connected) socket.emit("control:launch-browser");
+            void startStream();
+          }}
+          stopStream={stopStream}
           role={role}
-          fps={fps}
           isController={isController}
           virtualCursor={virtualCursor}
-          reconnectSignal={reconnectSignal}
-          onStatusChange={handleStreamStatusChange}
         />
 
         {isDesktop && chatNode}

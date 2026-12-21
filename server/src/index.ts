@@ -3,13 +3,13 @@ import { createServer } from "node:http";
 import express from "express";
 import cors from "cors";
 import { Server } from "socket.io";
-import { connectObs, isObsConnected, setFps } from "./obs.js";
 import {
   getControllerId,
   getCursorPos,
   getPrimaryBounds,
   getTargetBounds,
   isKeyDown,
+  launchDisplay2Browser,
   moveAbsolute,
   reclaimControl,
   registerControlHandlers,
@@ -66,9 +66,9 @@ interface SupabaseUserResponse {
 const HOST_ONLY_EVENTS = new Set([
   "portal:enter",
   "portal:exit",
-  "obs:set-fps",
   "control:respond",
   "control:takeback",
+  "control:launch-browser",
 ]);
 
 io.use(async (socket, next) => {
@@ -123,33 +123,29 @@ registerControlHandlers(io);
 registerChatHandlers(io);
 registerChatRoutes(app);
 
-let currentFps: 30 | 60 = 30;
+app.get("/health", (_req, res) => {
+  res.json({ ok: true });
+});
 
-function isValidFps(value: unknown): value is 30 | 60 {
-  return value === 30 || value === 60;
+interface RoomStreamState {
+  isLive: boolean;
+  hostSocketId: string | null;
 }
 
-app.get("/health", (_req, res) => {
-  res.json({ ok: true, obsConnected: isObsConnected(), fps: currentFps });
-});
+const IDLE_STREAM_STATE: RoomStreamState = { isLive: false, hostSocketId: null };
+const roomStreamStates = new Map<string, RoomStreamState>();
 
-app.post("/obs/fps", async (req, res) => {
-  const fps: unknown = req.body?.fps;
-  if (!isValidFps(fps)) {
-    res.status(400).json({ ok: false, error: "fps must be 30 or 60" });
-    return;
-  }
+function getRoomStreamState(roomId: string): RoomStreamState {
+  return roomStreamStates.get(roomId) ?? IDLE_STREAM_STATE;
+}
 
-  try {
-    const applied = await setFps(fps);
-    currentFps = applied;
-    io.emit("obs:fps", applied);
-    res.json({ ok: true, fps: applied });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    res.status(500).json({ ok: false, error: message });
-  }
-});
+function isPeerInRoom(io: Server, roomId: string, senderId: string, targetId: unknown): targetId is string {
+  return (
+    typeof targetId === "string" &&
+    targetId !== senderId &&
+    Boolean(io.sockets.adapter.rooms.get(roomId)?.has(targetId))
+  );
+}
 
 interface PortalSession {
   socketId: string;
@@ -229,11 +225,18 @@ setInterval(() => {
 
 io.on("connection", (socket) => {
   console.log(`[socket] connected: ${socket.id}`);
-  socket.emit("obs:fps", currentFps);
+
+  const getRoomId = (): string | null =>
+    typeof socket.data.roomId === "string" ? socket.data.roomId : null;
 
   const leaveActiveRoom = () => {
-    const prevRoom = typeof socket.data.roomId === "string" ? socket.data.roomId : null;
+    const prevRoom = getRoomId();
     if (!prevRoom) return;
+    const stream = getRoomStreamState(prevRoom);
+    if (stream.isLive && stream.hostSocketId === socket.id) {
+      roomStreamStates.delete(prevRoom);
+      io.to(prevRoom).emit("webrtc:stream-state", IDLE_STREAM_STATE);
+    }
     socket.to(prevRoom).emit("typing:stop", { roomId: prevRoom, userId: socket.data.userId as string });
     void socket.leave(prevRoom);
     socket.data.roomId = undefined;
@@ -245,17 +248,82 @@ io.on("connection", (socket) => {
     if (!roomId) return;
     if (socket.data.roomId === roomId) {
       emitRoomPresence(io, roomId);
+      socket.emit("webrtc:stream-state", getRoomStreamState(roomId));
       return;
     }
     leaveActiveRoom();
     socket.data.roomId = roomId;
     void socket.join(roomId);
     emitRoomPresence(io, roomId);
+    socket.emit("webrtc:stream-state", getRoomStreamState(roomId));
   });
 
   socket.on("room:leave", (payload: { roomId?: unknown }) => {
     const roomId = parseRoomId(payload?.roomId);
     if (!roomId || socket.data.roomId === roomId) leaveActiveRoom();
+  });
+
+  socket.on("webrtc:start-stream", (payload?: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
+    console.log(`[webrtc] start-stream socket=${socket.id} room=${roomId ?? "none"}`);
+    if (!roomId) return;
+    if (socket.data.roomId !== roomId) {
+      socket.data.roomId = roomId;
+      void socket.join(roomId);
+    }
+    const nextState: RoomStreamState = { isLive: true, hostSocketId: socket.id };
+    roomStreamStates.set(roomId, nextState);
+    launchDisplay2Browser();
+    io.to(roomId).emit("webrtc:stream-state", nextState);
+  });
+
+  socket.on("webrtc:stop-stream", (payload?: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
+    if (!roomId) return;
+    const state = getRoomStreamState(roomId);
+    if (state.hostSocketId !== socket.id && socket.data.role !== "host") return;
+    roomStreamStates.delete(roomId);
+    io.to(roomId).emit("webrtc:stream-state", IDLE_STREAM_STATE);
+  });
+
+  socket.on("webrtc:request-state", (payload?: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
+    const state = roomId ? getRoomStreamState(roomId) : IDLE_STREAM_STATE;
+    console.log(`[webrtc] request-state socket=${socket.id} room=${roomId ?? "none"} isLive=${state.isLive}`);
+    if (!roomId) return;
+    socket.emit("webrtc:stream-state", state);
+  });
+
+  socket.on("webrtc:viewer-ready", (payload?: { roomId?: unknown }) => {
+    const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
+    const state = roomId ? getRoomStreamState(roomId) : IDLE_STREAM_STATE;
+    console.log(`[webrtc] viewer-ready socket=${socket.id} room=${roomId ?? "none"} isLive=${state.isLive} host=${state.hostSocketId ?? "none"}`);
+    if (!roomId || !state.isLive || !state.hostSocketId || state.hostSocketId === socket.id) return;
+    io.to(state.hostSocketId).emit("webrtc:viewer-ready", { viewerSocketId: socket.id });
+  });
+
+  socket.on("webrtc:offer", (payload: { targetSocketId?: unknown; sdp?: unknown }) => {
+    const roomId = getRoomId();
+    if (!roomId || payload?.sdp == null) return;
+    if (!isPeerInRoom(io, roomId, socket.id, payload.targetSocketId)) return;
+    io.to(payload.targetSocketId).emit("webrtc:offer", { fromSocketId: socket.id, sdp: payload.sdp });
+  });
+
+  socket.on("webrtc:answer", (payload: { targetSocketId?: unknown; sdp?: unknown }) => {
+    const roomId = getRoomId();
+    if (!roomId || payload?.sdp == null) return;
+    if (!isPeerInRoom(io, roomId, socket.id, payload.targetSocketId)) return;
+    io.to(payload.targetSocketId).emit("webrtc:answer", { fromSocketId: socket.id, sdp: payload.sdp });
+  });
+
+  socket.on("webrtc:ice-candidate", (payload: { targetSocketId?: unknown; candidate?: unknown }) => {
+    const roomId = getRoomId();
+    if (!roomId || payload?.candidate == null) return;
+    if (!isPeerInRoom(io, roomId, socket.id, payload.targetSocketId)) return;
+    io.to(payload.targetSocketId).emit("webrtc:ice-candidate", {
+      fromSocketId: socket.id,
+      candidate: payload.candidate,
+    });
   });
 
   socket.on("typing:start", (payload: { roomId?: unknown; name?: unknown }) => {
@@ -337,20 +405,6 @@ io.on("connection", (socket) => {
     if (portalSession?.socketId === socket.id) stopPortal(io);
   });
 
-  socket.on("obs:set-fps", async (payload: { fps?: unknown }) => {
-    if (socket.data.role !== "host") return;
-    const fps = payload?.fps;
-    if (!isValidFps(fps)) return;
-    try {
-      const applied = await setFps(fps);
-      currentFps = applied;
-      io.emit("obs:fps", applied);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[obs] failed to set fps: ${message}`);
-    }
-  });
-
   socket.on("disconnect", () => {
     leaveActiveRoom();
     if (portalSession?.socketId === socket.id) stopPortal(io);
@@ -360,15 +414,6 @@ io.on("connection", (socket) => {
 
 const port = Number(process.env.PORT) || 3001;
 
-httpServer.listen(port, "0.0.0.0", async () => {
+httpServer.listen(port, "0.0.0.0", () => {
   console.log(`[server] listening on http://0.0.0.0:${port}`);
-  await connectObs();
-  if (isObsConnected()) {
-    try {
-      currentFps = await setFps(30);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(`[obs] failed to default fps to 30: ${message}`);
-    }
-  }
 });

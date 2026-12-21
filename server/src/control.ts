@@ -1,3 +1,7 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import koffi from "koffi";
 import type { Server } from "socket.io";
 
@@ -300,6 +304,55 @@ function typeText(text: string): void {
 let activeHostId: string | null = null;
 let activeControllerId: string | null = null;
 let activePendingRequestId: string | null = null;
+let browserProc: ChildProcess | null = null;
+
+function findBrowserExecutable(): string | null {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+    "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+    "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  ];
+  for (const candidate of candidates) {
+    if (candidate && fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function launchDisplay2Browser(): void {
+  if (browserProc && browserProc.exitCode === null && !browserProc.killed) return;
+  const executable = findBrowserExecutable();
+  if (!executable) {
+    console.warn("[control] No Chrome/Edge executable found for Display 2 launch.");
+    return;
+  }
+
+  const bounds = getTargetBounds();
+  const profileDir = path.join(os.tmpdir(), "flero-display2-profile");
+  const proc = spawn(
+    executable,
+    [
+      `--window-position=${bounds.x},${bounds.y}`,
+      `--window-size=${bounds.w},${bounds.h}`,
+      "--new-window",
+      `--user-data-dir=${profileDir}`,
+      "--no-first-run",
+      "--no-default-browser-check",
+      "about:blank",
+    ],
+    { detached: true, stdio: "ignore" },
+  );
+  browserProc = proc;
+  proc.once("exit", () => {
+    if (browserProc === proc) browserProc = null;
+  });
+  proc.once("error", (err) => {
+    console.warn("[control] Failed to launch Display 2 browser:", err.message);
+    if (browserProc === proc) browserProc = null;
+  });
+  proc.unref();
+}
 
 export function getControllerId(): string | null {
   return activeControllerId;
@@ -371,6 +424,11 @@ export function registerControlHandlers(io: Server): void {
       activeControllerId = activeHostId;
       activePendingRequestId = null;
       emitState();
+    });
+
+    socket.on("control:launch-browser", () => {
+      if (socket.data.role !== "host" && socket.id !== activeHostId) return;
+      launchDisplay2Browser();
     });
 
     socket.on("input:move", (p: { nx?: number; ny?: number; dx?: number; dy?: number }) => {
