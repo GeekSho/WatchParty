@@ -176,6 +176,7 @@ interface RoomStreamState {
 }
 
 interface PublicStreamState {
+  roomId?: string;
   isLive: boolean;
   hostSocketId: string | null;
   hostUserId: string | null;
@@ -200,7 +201,7 @@ function clearHostDisconnectTimer(roomId: string): void {
 function stopRoomStream(io: Server, roomId: string): void {
   roomStreamStates.delete(roomId);
   clearRoomControl(io, roomId);
-  io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
+  io.to(roomId).emit("webrtc:stream-state", { ...IDLE_PUBLIC_STATE, roomId });
   io.to(roomId).emit("webrtc:stop-stream", { roomId });
 }
 
@@ -228,9 +229,9 @@ function getRoomStreamState(roomId: string): RoomStreamState | null {
   return roomStreamStates.get(roomId) ?? null;
 }
 
-function toPublicStreamState(state: RoomStreamState | null): PublicStreamState {
-  if (!state?.isLive || !state.hostSocketId) return IDLE_PUBLIC_STATE;
-  return { isLive: true, hostSocketId: state.hostSocketId, hostUserId: state.hostUserId };
+function toPublicStreamState(state: RoomStreamState | null, roomId: string): PublicStreamState {
+  if (!state?.isLive || !state.hostSocketId) return { ...IDLE_PUBLIC_STATE, roomId };
+  return { roomId, isLive: true, hostSocketId: state.hostSocketId, hostUserId: state.hostUserId };
 }
 
 function isPeerInRoom(io: Server, roomId: string, senderId: string, targetId: unknown): targetId is string {
@@ -352,7 +353,7 @@ io.on("connection", (socket) => {
     if (socket.data.streamRoomId && roomId !== socket.data.streamRoomId) return;
     if (socket.data.roomId === roomId) {
       emitRoomPresence(io, roomId);
-      socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId)));
+      socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId), roomId));
       emitControlStateToSocket(socket, roomId);
       return;
     }
@@ -360,7 +361,7 @@ io.on("connection", (socket) => {
     socket.data.roomId = roomId;
     void socket.join(roomId);
     emitRoomPresence(io, roomId);
-    socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId)));
+    socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId), roomId));
     emitControlStateToSocket(socket, roomId);
   });
 
@@ -411,7 +412,7 @@ io.on("connection", (socket) => {
       const streamToken = signStreamToken(hostUserId, roomId);
       if (streamToken) socket.emit("webrtc:stream-token", { roomId, streamToken });
     }
-    io.to(roomId).emit("webrtc:stream-state", toPublicStreamState(nextState));
+    io.to(roomId).emit("webrtc:stream-state", toPublicStreamState(nextState, roomId));
     if (isHostReconnect) {
       io.to(roomId).emit("webrtc:host-reconnected", { roomId, hostSocketId: socket.id });
     }
@@ -433,7 +434,7 @@ io.on("connection", (socket) => {
   socket.on("webrtc:request-state", (payload?: { roomId?: unknown }) => {
     const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
     if (!roomId) return;
-    const publicState = toPublicStreamState(getRoomStreamState(roomId));
+    const publicState = toPublicStreamState(getRoomStreamState(roomId), roomId);
     console.log(`[webrtc] request-state socket=${socket.id} room=${roomId} isLive=${publicState.isLive}`);
     socket.emit("webrtc:stream-state", publicState);
   });
@@ -453,7 +454,9 @@ io.on("connection", (socket) => {
     }
 
     state.viewers.add(socket.id);
+    console.log("[webrtc] viewer-ready", { viewer: socket.id, host: state.hostSocketId, room: roomId });
     io.to(state.hostSocketId).emit("webrtc:viewer-ready", {
+      roomId,
       viewerSocketId: socket.id,
       isHostPreview,
     });

@@ -163,7 +163,9 @@ export function useWebRTCStream(
   const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const statsTimersRef = useRef<Map<string, number>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
-  const viewerHostIdRef = useRef<string | null>(null);
+  const activeHostSocketIdRef = useRef<string | null>(null);
+  const lastReadyRequestRef = useRef<{ hostId: string; at: number } | null>(null);
+  const disconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const viewerRetryTimerRef = useRef<number | null>(null);
   const isLiveRef = useRef(false);
@@ -196,6 +198,12 @@ export function useWebRTCStream(
     isLiveRef.current = isLive;
   }, [isLive]);
 
+  const clearDisconnectTimer = useCallback(() => {
+    if (disconnectTimerRef.current === null) return;
+    clearTimeout(disconnectTimerRef.current);
+    disconnectTimerRef.current = null;
+  }, []);
+
   const clearViewerRetryTimer = useCallback(() => {
     if (viewerRetryTimerRef.current === null) return;
     window.clearTimeout(viewerRetryTimerRef.current);
@@ -217,11 +225,28 @@ export function useWebRTCStream(
 
   const resetViewerPeer = useCallback(() => {
     clearViewerRetryTimer();
+    clearDisconnectTimer();
     viewerPcRef.current?.close();
     viewerPcRef.current = null;
-    viewerHostIdRef.current = null;
+    activeHostSocketIdRef.current = null;
     viewerPendingIceRef.current = [];
-  }, [clearViewerRetryTimer]);
+    setStream(null);
+  }, [clearDisconnectTimer, clearViewerRetryTimer]);
+
+  const requestFreshStream = useCallback(
+    (hostSocketId: string) => {
+      const activeRoom = roomIdRef.current;
+      if (!activeRoom || !socket.connected || isDisplayHostRef.current) return;
+      const last = lastReadyRequestRef.current;
+      if (last?.hostId === hostSocketId && Date.now() - last.at < 1500) return;
+
+      resetViewerPeer();
+      activeHostSocketIdRef.current = hostSocketId;
+      lastReadyRequestRef.current = { hostId: hostSocketId, at: Date.now() };
+      socket.emit("webrtc:viewer-ready", { roomId: activeRoom });
+    },
+    [resetViewerPeer, socket],
+  );
 
   const closeAllPeers = useCallback(() => {
     resetViewerPeer();
@@ -559,13 +584,15 @@ export function useWebRTCStream(
       }
 
       const activePc = viewerPcRef.current;
-      const hasLivePc =
-        viewerHostIdRef.current === hostSocketId &&
-        activePc !== null &&
-        activePc.connectionState !== "failed" &&
-        activePc.connectionState !== "closed";
-      if (!hasLivePc) {
-        socket.emit("webrtc:viewer-ready", { roomId });
+      const iceState = activePc?.iceConnectionState;
+      const needsHandshake =
+        !activePc ||
+        activeHostSocketIdRef.current !== hostSocketId ||
+        iceState === "failed" ||
+        iceState === "disconnected" ||
+        iceState === "closed";
+      if (needsHandshake) {
+        requestFreshStream(hostSocketId);
       }
     };
 
@@ -627,7 +654,7 @@ export function useWebRTCStream(
       if (isDisplayHostRef.current) return;
       const pc = new RTCPeerConnection({ iceServers });
       viewerPcRef.current = pc;
-      viewerHostIdRef.current = fromId;
+      activeHostSocketIdRef.current = fromId;
 
       pc.ontrack = (e) => {
         const receiver = e.receiver as LowLatencyReceiver;
@@ -651,12 +678,34 @@ export function useWebRTCStream(
       };
       pc.oniceconnectionstatechange = () => {
         const state = pc.iceConnectionState;
-        if (state !== "failed" && state !== "disconnected") return;
-        console.warn(`[webrtc] viewer iceConnectionState=${state} host=${fromId}`);
-        if (state === "failed" && viewerPcRef.current === pc && socket.connected && isLiveRef.current) {
-          resetViewerPeer();
-          setStream(null);
-          scheduleViewerReconnect();
+        if (state === "connected" || state === "completed") {
+          clearDisconnectTimer();
+          return;
+        }
+        if (state === "disconnected") {
+          console.warn(`[webrtc] viewer iceConnectionState=disconnected host=${fromId}`);
+          if (disconnectTimerRef.current !== null) return;
+          disconnectTimerRef.current = setTimeout(() => {
+            disconnectTimerRef.current = null;
+            const currentState = pc.iceConnectionState;
+            const hostId = activeHostSocketIdRef.current;
+            if (
+              viewerPcRef.current !== pc ||
+              (currentState !== "disconnected" && currentState !== "failed") ||
+              !socket.connected ||
+              !hostId
+            ) {
+              return;
+            }
+            requestFreshStream(hostId);
+          }, 4000);
+          return;
+        }
+        if (state !== "failed") return;
+        console.warn(`[webrtc] viewer iceConnectionState=failed host=${fromId}`);
+        clearDisconnectTimer();
+        if (viewerPcRef.current === pc && socket.connected && activeHostSocketIdRef.current) {
+          requestFreshStream(activeHostSocketIdRef.current);
         }
       };
       pc.onconnectionstatechange = () => {
@@ -689,7 +738,7 @@ export function useWebRTCStream(
         if (viewerPcRef.current === pc) {
           pc.close();
           viewerPcRef.current = null;
-          viewerHostIdRef.current = null;
+          activeHostSocketIdRef.current = null;
         }
       }
     };
@@ -727,24 +776,24 @@ export function useWebRTCStream(
       viewerPendingIceRef.current.push(payload.candidate);
     };
 
-    const retryViewerHandshake = () => {
-      if (isDisplayHostRef.current || !socket.connected) return;
-      resetViewerPeer();
-      socket.emit("webrtc:viewer-ready", { roomId });
-    };
-
     const requestState = () => {
+      activeHostSocketIdRef.current = null;
+      lastReadyRequestRef.current = null;
+      resetViewerPeer();
       socket.emit("webrtc:request-state", { roomId });
-      if (isLiveRef.current) retryViewerHandshake();
     };
 
-    const onHostReconnected = (payload?: { roomId?: unknown }) => {
+    const onHostReconnected = (payload?: { roomId?: unknown; hostSocketId?: unknown }) => {
       if (payload?.roomId && payload.roomId !== roomId) return;
-      if (!isLiveRef.current) {
+      const hostId =
+        typeof payload?.hostSocketId === "string"
+          ? payload.hostSocketId
+          : activeHostSocketIdRef.current;
+      if (!hostId) {
         socket.emit("webrtc:request-state", { roomId });
         return;
       }
-      retryViewerHandshake();
+      requestFreshStream(hostId);
     };
 
     socket.on("webrtc:stream-state", onStreamState);
@@ -762,6 +811,7 @@ export function useWebRTCStream(
 
     return () => {
       clearViewerRetryTimer();
+      clearDisconnectTimer();
       socket.off("webrtc:stream-state", onStreamState);
       socket.off("webrtc:host-reconnected", onHostReconnected);
       socket.off("webrtc:viewer-ready", onViewerReady);
@@ -781,14 +831,10 @@ export function useWebRTCStream(
       }
       resetLocalState(true);
     };
-  }, [clearViewerRetryTimer, closeAllPeers, getIceServers, resetLocalState, resetViewerPeer, roomId, setOffscreenHostFlag, socket]);
+  }, [clearDisconnectTimer, clearViewerRetryTimer, closeAllPeers, getIceServers, requestFreshStream, resetLocalState, resetViewerPeer, roomId, setOffscreenHostFlag, socket]);
 
   useEffect(() => {
     if (!isLive || isDisplayHost || stream || !roomId) return;
-
-    if (socket.connected && viewerPcRef.current?.connectionState !== "connected") {
-      socket.emit("webrtc:viewer-ready", { roomId });
-    }
 
     let retries = 0;
     const timer = window.setInterval(() => {
@@ -797,13 +843,14 @@ export function useWebRTCStream(
         return;
       }
       if (!socket.connected || viewerPcRef.current?.connectionState === "connected") return;
+      const hostId = activeHostSocketIdRef.current;
+      if (!hostId) return;
       retries += 1;
-      resetViewerPeer();
-      socket.emit("webrtc:viewer-ready", { roomId });
+      requestFreshStream(hostId);
     }, 3000);
 
     return () => window.clearInterval(timer);
-  }, [isLive, isDisplayHost, stream, roomId, resetViewerPeer, socket]);
+  }, [isLive, isDisplayHost, stream, roomId, requestFreshStream, socket]);
 
   return {
     stream,
