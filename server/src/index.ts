@@ -4,6 +4,12 @@ import express from "express";
 import cors from "cors";
 import { Server } from "socket.io";
 import { registerChatHandlers, registerChatRoutes } from "./chat.js";
+import {
+  clearRoomControl,
+  emitControlStateToSocket,
+  handleViewerLeaveControl,
+  registerControlHandlers,
+} from "./control.js";
 
 function requireEnv(name: string): string {
   const value = process.env[name]?.trim();
@@ -141,6 +147,7 @@ app.get("/health", (_req, res) => {
 
 io.on("connection", (socket) => {
   console.log(`[socket] connected: ${socket.id}`);
+  registerControlHandlers(io, socket, roomStreamStates);
 
   const getRoomId = (): string | null =>
     typeof socket.data.roomId === "string" ? socket.data.roomId : null;
@@ -153,7 +160,9 @@ io.on("connection", (socket) => {
     if (stream?.isLive && stream.hostSocketId === socket.id) {
       roomStreamStates.delete(prevRoom);
       io.to(prevRoom).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
+      clearRoomControl(io, prevRoom);
     } else if (stream?.viewers.delete(socket.id) && stream.hostSocketId) {
+      handleViewerLeaveControl(io, prevRoom, socket.id);
       io.to(stream.hostSocketId).emit("webrtc:viewer-left", { viewerSocketId: socket.id });
     }
 
@@ -169,6 +178,7 @@ io.on("connection", (socket) => {
     if (socket.data.roomId === roomId) {
       emitRoomPresence(io, roomId);
       socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId)));
+      emitControlStateToSocket(socket, roomId);
       return;
     }
     leaveActiveRoom();
@@ -176,6 +186,7 @@ io.on("connection", (socket) => {
     void socket.join(roomId);
     emitRoomPresence(io, roomId);
     socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId)));
+    emitControlStateToSocket(socket, roomId);
   });
 
   socket.on("room:leave", (payload: { roomId?: unknown }) => {
@@ -217,6 +228,7 @@ io.on("connection", (socket) => {
     if (!state || state.hostSocketId !== socket.id) return;
     roomStreamStates.delete(roomId);
     io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
+    clearRoomControl(io, roomId);
   });
 
   socket.on("webrtc:request-state", (payload?: { roomId?: unknown }) => {
