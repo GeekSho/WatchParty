@@ -40,7 +40,10 @@ const corsOrigin = (
   origin: string | undefined,
   callback: (err: Error | null, allow?: boolean) => void,
 ) => {
-  callback(null, !origin || ALLOWED_ORIGIN_LIST.has(origin));
+  callback(
+    null,
+    !origin || origin.startsWith("chrome-extension://") || ALLOWED_ORIGIN_LIST.has(origin),
+  );
 };
 
 const app = express();
@@ -60,16 +63,30 @@ interface SupabaseUserResponse {
 interface RoomStreamState {
   isLive: boolean;
   hostSocketId: string | null;
+  hostUserId: string | null;
   viewers: Set<string>;
 }
 
 interface PublicStreamState {
   isLive: boolean;
   hostSocketId: string | null;
+  hostUserId: string | null;
 }
 
-const IDLE_PUBLIC_STATE: PublicStreamState = { isLive: false, hostSocketId: null };
+const IDLE_PUBLIC_STATE: PublicStreamState = {
+  isLive: false,
+  hostSocketId: null,
+  hostUserId: null,
+};
 const roomStreamStates = new Map<string, RoomStreamState>();
+
+function countNonHostViewers(io: Server, state: RoomStreamState): number {
+  let count = 0;
+  for (const id of state.viewers) {
+    if (io.sockets.sockets.get(id)?.data.userId !== state.hostUserId) count++;
+  }
+  return count;
+}
 
 function getRoomStreamState(roomId: string): RoomStreamState | null {
   return roomStreamStates.get(roomId) ?? null;
@@ -77,7 +94,7 @@ function getRoomStreamState(roomId: string): RoomStreamState | null {
 
 function toPublicStreamState(state: RoomStreamState | null): PublicStreamState {
   if (!state?.isLive || !state.hostSocketId) return IDLE_PUBLIC_STATE;
-  return { isLive: true, hostSocketId: state.hostSocketId };
+  return { isLive: true, hostSocketId: state.hostSocketId, hostUserId: state.hostUserId };
 }
 
 function isPeerInRoom(io: Server, roomId: string, senderId: string, targetId: unknown): targetId is string {
@@ -199,7 +216,11 @@ io.on("connection", (socket) => {
     if (!roomId) return;
 
     const current = getRoomStreamState(roomId);
-    if (current?.isLive && current.hostSocketId && current.hostSocketId !== socket.id) {
+    if (
+      current?.isLive &&
+      current.hostSocketId !== socket.id &&
+      current.hostUserId !== socket.data.userId
+    ) {
       socket.emit("webrtc:stream-rejected", {
         roomId,
         hostSocketId: current.hostSocketId,
@@ -215,7 +236,13 @@ io.on("connection", (socket) => {
       emitRoomPresence(io, roomId);
     }
 
-    const nextState: RoomStreamState = { isLive: true, hostSocketId: socket.id, viewers: new Set() };
+    const hostUserId = typeof socket.data.userId === "string" ? socket.data.userId : null;
+    const nextState: RoomStreamState = {
+      isLive: true,
+      hostSocketId: socket.id,
+      hostUserId,
+      viewers: new Set(),
+    };
     roomStreamStates.set(roomId, nextState);
     console.log(`[webrtc] start-stream socket=${socket.id} room=${roomId}`);
     io.to(roomId).emit("webrtc:stream-state", toPublicStreamState(nextState));
@@ -225,10 +252,14 @@ io.on("connection", (socket) => {
     const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
     if (!roomId) return;
     const state = getRoomStreamState(roomId);
-    if (!state || state.hostSocketId !== socket.id) return;
+    if (!state) return;
+    const isHost =
+      state.hostSocketId === socket.id ||
+      (state.hostUserId !== null && state.hostUserId === socket.data.userId);
+    if (!isHost) return;
     roomStreamStates.delete(roomId);
-    io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
     clearRoomControl(io, roomId);
+    io.to(roomId).emit("webrtc:stream-state", IDLE_PUBLIC_STATE);
   });
 
   socket.on("webrtc:request-state", (payload?: { roomId?: unknown }) => {
@@ -242,9 +273,10 @@ io.on("connection", (socket) => {
   socket.on("webrtc:viewer-ready", (payload?: { roomId?: unknown }) => {
     const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
     const state = roomId ? getRoomStreamState(roomId) : null;
-    if (!roomId || !state?.isLive || !state.hostSocketId || socket.id === state.hostSocketId) return;
+    if (!roomId || !state?.isLive || !state.hostSocketId || state.hostSocketId === socket.id) return;
 
-    if (!state.viewers.has(socket.id) && state.viewers.size >= MAX_VIEWERS) {
+    const isHostPreview = state.hostUserId !== null && socket.data.userId === state.hostUserId;
+    if (!isHostPreview && !state.viewers.has(socket.id) && countNonHostViewers(io, state) >= MAX_VIEWERS) {
       socket.emit("webrtc:room-full", {
         maxViewers: MAX_VIEWERS,
         message: "Room stream is full (max 5 viewers).",
@@ -253,7 +285,10 @@ io.on("connection", (socket) => {
     }
 
     state.viewers.add(socket.id);
-    io.to(state.hostSocketId).emit("webrtc:viewer-ready", { viewerSocketId: socket.id });
+    io.to(state.hostSocketId).emit("webrtc:viewer-ready", {
+      viewerSocketId: socket.id,
+      isHostPreview,
+    });
   });
 
   socket.on("webrtc:offer", (payload: { targetSocketId?: unknown; sdp?: unknown }) => {

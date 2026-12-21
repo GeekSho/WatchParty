@@ -1,9 +1,13 @@
 import type { Server, Socket } from "socket.io";
 
-export type RoomStreamLookup = Map<
-  string,
-  { isLive: boolean; hostSocketId: string | null; viewers: Set<string> }
->;
+export interface RoomStreamEntry {
+  isLive: boolean;
+  hostSocketId: string | null;
+  hostUserId: string | null;
+  viewers: Set<string>;
+}
+
+export type RoomStreamLookup = Map<string, RoomStreamEntry>;
 
 export interface PublicControlState {
   roomId: string;
@@ -80,6 +84,14 @@ function resolveRoomId(socket: Socket, rawRoomId?: unknown): string | null {
   return trimmed && trimmed.length <= MAX_ROOM_ID_LEN && trimmed === active ? trimmed : null;
 }
 
+function isStreamHost(stream: RoomStreamEntry | undefined, socket: Socket): boolean {
+  return Boolean(
+    stream?.isLive &&
+      (stream.hostSocketId === socket.id ||
+        (stream.hostUserId !== null && stream.hostUserId === socket.data.userId)),
+  );
+}
+
 function clearPending(state: RoomControlState): void {
   state.pendingRequestSocketId = null;
   state.pendingRequestName = null;
@@ -145,7 +157,7 @@ export function registerControlHandlers(
     const roomId = resolveRoomId(socket, payload?.roomId);
     if (!roomId) return;
     const stream = roomStreamStates.get(roomId);
-    if (!stream?.isLive || stream.hostSocketId !== socket.id) return;
+    if (!isStreamHost(stream, socket)) return;
 
     const state = getOrCreateState(roomId);
     state.hostReady = Boolean(payload?.ready);
@@ -161,7 +173,7 @@ export function registerControlHandlers(
     if (!roomId) return;
     const stream = roomStreamStates.get(roomId);
     const state = roomControlStates.get(roomId);
-    if (!stream?.isLive || stream.hostSocketId === socket.id || !stream.viewers.has(socket.id) || !state?.hostReady) {
+    if (!stream?.isLive || isStreamHost(stream, socket) || !stream.viewers.has(socket.id) || !state?.hostReady) {
       return;
     }
     if (state.controllerSocketId === socket.id || state.pendingRequestSocketId === socket.id) {
@@ -180,7 +192,7 @@ export function registerControlHandlers(
     if (!roomId) return;
     const stream = roomStreamStates.get(roomId);
     const state = roomControlStates.get(roomId);
-    if (!stream?.isLive || stream.hostSocketId !== socket.id || !state?.pendingRequestSocketId) {
+    if (!stream || !isStreamHost(stream, socket) || !state?.pendingRequestSocketId) {
       return;
     }
 
@@ -199,7 +211,7 @@ export function registerControlHandlers(
     const state = roomControlStates.get(roomId);
     if (!state) return;
 
-    if (socket.id === stream?.hostSocketId) {
+    if (isStreamHost(stream, socket)) {
       clearController(state);
       clearPending(state);
       broadcastControlState(io, roomId);
