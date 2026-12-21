@@ -20,6 +20,102 @@ const CDP_VERSION = "1.3";
 const VIEWPORT_TTL_MS = 2000;
 const CURSOR_THROTTLE_MS = 33;
 const CURSOR_ID = "__flero_cdp_cursor";
+const FS_STYLE_ID = "__flero_fs_style";
+const FS_STYLE_CSS = [
+  'html[data-flero-fs-active="1"], html[data-flero-fs-active="1"] body { overflow: hidden !important; }',
+  '[data-flero-fs="1"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; background: #000 !important; }',
+  '[data-flero-fs="1"] video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }',
+  '[data-flero-fs-ancestor="1"] { transform: none !important; filter: none !important; perspective: none !important; contain: none !important; overflow: visible !important; z-index: auto !important; }',
+].join("\n");
+const FS_INSTALL_EXPR = `(() => {
+  if (window.__fleroFsInstalled) return;
+  window.__fleroFsInstalled = true;
+  const styleId = ${JSON.stringify(FS_STYLE_ID)};
+  if (!document.getElementById(styleId)) {
+    const style = document.createElement("style");
+    style.id = styleId;
+    style.textContent = ${JSON.stringify(FS_STYLE_CSS)};
+    (document.head || document.documentElement)?.appendChild(style);
+  }
+  const origReq = Element.prototype.requestFullscreen;
+  const origExit = Document.prototype.exitFullscreen;
+  const fsDesc = Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement");
+  const wkDesc = Object.getOwnPropertyDescriptor(Document.prototype, "webkitFullscreenElement");
+  let fakeReportedEl = null;
+  let fakeVisualEl = null;
+  const emit = (target) => {
+    requestAnimationFrame(() => {
+      target.dispatchEvent(new Event("fullscreenchange", { bubbles: true }));
+      window.dispatchEvent(new Event("resize"));
+    });
+  };
+  const exitFakeFs = () => {
+    if (!fakeVisualEl) return;
+    fakeVisualEl.removeAttribute("data-flero-fs");
+    for (const node of document.querySelectorAll('[data-flero-fs-ancestor="1"]')) {
+      node.removeAttribute("data-flero-fs-ancestor");
+    }
+    document.documentElement.removeAttribute("data-flero-fs-active");
+    fakeVisualEl = null;
+    fakeReportedEl = null;
+    emit(document);
+  };
+  const enterFakeFs = (target) => {
+    if (fakeVisualEl) exitFakeFs();
+    const isShell =
+      target === document.documentElement ||
+      target === document.body ||
+      Boolean(target.matches && target.matches("ytd-app, ytd-watch-flexy"));
+    const player = isShell ? target.querySelector("#movie_player, .html5-video-player") : null;
+    const visual = player || target;
+    fakeReportedEl = target;
+    fakeVisualEl = visual;
+    visual.setAttribute("data-flero-fs", "1");
+    document.documentElement.setAttribute("data-flero-fs-active", "1");
+    let p = visual.parentElement;
+    while (p && p !== document.documentElement) {
+      p.setAttribute("data-flero-fs-ancestor", "1");
+      if (p === document.body) break;
+      p = p.parentElement;
+    }
+    emit(target);
+  };
+  const defineFsGetter = (prop, origGet) => {
+    if (typeof origGet !== "function") return;
+    Object.defineProperty(document, prop, {
+      configurable: true,
+      get() {
+        return fakeReportedEl || origGet.call(this);
+      },
+    });
+  };
+  defineFsGetter("fullscreenElement", fsDesc && fsDesc.get);
+  defineFsGetter("webkitFullscreenElement", wkDesc && wkDesc.get);
+  if (typeof origReq === "function") {
+    Element.prototype.requestFullscreen = function (opts) {
+      try {
+        return Promise.resolve(origReq.call(this, opts)).catch(() => {
+          enterFakeFs(this);
+        });
+      } catch {
+        enterFakeFs(this);
+        return Promise.resolve();
+      }
+    };
+  }
+  if (typeof origExit === "function") {
+    Document.prototype.exitFullscreen = function () {
+      if (fakeVisualEl) {
+        exitFakeFs();
+        return Promise.resolve();
+      }
+      return origExit.call(this);
+    };
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && fakeVisualEl) exitFakeFs();
+  });
+})()`;
 const CURSOR_PATH = "M0 0 L0 16 L4.5 12.2 L7.6 18.5 L10 17.3 L6.9 11 L13 11 Z";
 const CURSOR_INSTALL_EXPR = `(() => {
   if (window.__fleroCur) return;
@@ -189,6 +285,13 @@ function updateInTabCursor(
   void sendCommand(tabId, "Runtime.evaluate", { expression, silent: true }).catch(() => {});
 }
 
+async function installFullscreenShim(tabId: number): Promise<void> {
+  await sendCommand(tabId, "Runtime.evaluate", {
+    expression: FS_INSTALL_EXPR,
+    silent: true,
+  });
+}
+
 async function removeInTabCursor(tabId: number): Promise<void> {
   cursorReadyTabId = null;
   try {
@@ -324,6 +427,12 @@ export async function attachTab(tabId: number, nextStreamAspect?: number): Promi
       });
     } catch {
       // Ignore single rejected iframe auto-attach; keep main-tab debugger attached.
+    }
+
+    try {
+      await installFullscreenShim(tabId);
+    } catch {
+      // Never break attachment if shim injection fails.
     }
 
     await refreshViewport(tabId);
