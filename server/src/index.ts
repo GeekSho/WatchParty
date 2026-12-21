@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import express from "express";
 import cors from "cors";
@@ -22,6 +23,46 @@ const SUPABASE_PUBLISHABLE_KEY = requireEnv("SUPABASE_PUBLISHABLE_KEY");
 
 const MAX_VIEWERS = 5;
 const MAX_ROOM_ID_LEN = 128;
+const STREAM_TOKEN_PREFIX = "flero_st.";
+const STREAM_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+function signStreamToken(userId: string, roomId: string): string | null {
+  const secret = process.env.STREAM_TOKEN_SECRET?.trim();
+  if (!secret) return null;
+  const payloadB64 = Buffer.from(
+    JSON.stringify({ userId, roomId, exp: Date.now() + STREAM_TOKEN_TTL_MS }),
+  ).toString("base64url");
+  const sig = createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  return `${STREAM_TOKEN_PREFIX}${payloadB64}.${sig}`;
+}
+
+function verifyStreamToken(token: string): { userId: string; roomId: string } | null {
+  const secret = process.env.STREAM_TOKEN_SECRET?.trim();
+  if (!secret || !token.startsWith(STREAM_TOKEN_PREFIX)) return null;
+
+  const parts = token.slice(STREAM_TOKEN_PREFIX.length).split(".");
+  if (parts.length !== 2) return null;
+
+  const [payloadB64, sig] = parts;
+  const expectedBuf = Buffer.from(
+    createHmac("sha256", secret).update(payloadB64).digest("base64url"),
+  );
+  const actualBuf = Buffer.from(sig);
+  if (expectedBuf.length !== actualBuf.length || !timingSafeEqual(expectedBuf, actualBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const { userId, roomId, exp } = parsed as Record<string, unknown>;
+    if (typeof userId !== "string" || !userId || typeof roomId !== "string" || !roomId) return null;
+    if (typeof exp !== "number" || Date.now() >= exp) return null;
+    return { userId, roomId };
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_ORIGINS = [
   "http://localhost:5173",
@@ -196,6 +237,19 @@ io.use(async (socket, next) => {
     return;
   }
 
+  if (token.startsWith(STREAM_TOKEN_PREFIX)) {
+    const parsed = verifyStreamToken(token);
+    if (!parsed) {
+      next(new Error("Unauthorized"));
+      return;
+    }
+    socket.data.userId = parsed.userId;
+    socket.data.email = "broadcaster@stream.local";
+    socket.data.streamRoomId = parsed.roomId;
+    next();
+    return;
+  }
+
   const user = await verifySupabaseToken(token);
   if (!user) {
     next(new Error("unauthorized"));
@@ -222,8 +276,10 @@ app.get("/api/ice-servers", async (req, res) => {
     return;
   }
 
-  const user = await verifySupabaseToken(token);
-  if (!user) {
+  const isAuthorized = token.startsWith(STREAM_TOKEN_PREFIX)
+    ? verifyStreamToken(token) !== null
+    : (await verifySupabaseToken(token)) !== null;
+  if (!isAuthorized) {
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -262,6 +318,7 @@ io.on("connection", (socket) => {
   socket.on("room:join", (payload: { roomId?: unknown }) => {
     const roomId = parseRoomId(payload?.roomId);
     if (!roomId) return;
+    if (socket.data.streamRoomId && roomId !== socket.data.streamRoomId) return;
     if (socket.data.roomId === roomId) {
       emitRoomPresence(io, roomId);
       socket.emit("webrtc:stream-state", toPublicStreamState(getRoomStreamState(roomId)));
@@ -284,6 +341,7 @@ io.on("connection", (socket) => {
   socket.on("webrtc:start-stream", (payload?: { roomId?: unknown }) => {
     const roomId = parseRoomId(payload?.roomId) ?? getRoomId();
     if (!roomId) return;
+    if (socket.data.streamRoomId && roomId !== socket.data.streamRoomId) return;
 
     const current = getRoomStreamState(roomId);
     if (
@@ -315,6 +373,10 @@ io.on("connection", (socket) => {
     };
     roomStreamStates.set(roomId, nextState);
     console.log(`[webrtc] start-stream socket=${socket.id} room=${roomId}`);
+    if (hostUserId) {
+      const streamToken = signStreamToken(hostUserId, roomId);
+      if (streamToken) socket.emit("webrtc:stream-token", { roomId, streamToken });
+    }
     io.to(roomId).emit("webrtc:stream-state", toPublicStreamState(nextState));
   });
 
