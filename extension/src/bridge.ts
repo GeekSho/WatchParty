@@ -22,13 +22,21 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   if (!data || data.channel !== "flero-ext-req" || typeof data.id !== "string") return;
 
   const { id, payload } = data;
-  chrome.runtime.sendMessage(payload, (response: unknown) => {
-    const err = chrome.runtime.lastError?.message;
-    const result: unknown = err
-      ? ({ ok: false, error: err } satisfies BridgeErrorResponse)
-      : (response ?? ({ ok: false, error: "No response from extension." } satisfies BridgeErrorResponse));
+  try {
+    chrome.runtime.sendMessage(payload, (response: unknown) => {
+      const err = chrome.runtime.lastError?.message;
+      const result: unknown = err
+        ? ({ ok: false, error: err } satisfies BridgeErrorResponse)
+        : (response ?? ({ ok: false, error: "No response from extension." } satisfies BridgeErrorResponse));
+      window.postMessage({ channel: "flero-ext-res", id, response: result }, ORIGIN);
+    });
+  } catch {
+    const result: BridgeErrorResponse = {
+      ok: false,
+      error: "Extension reloaded. Refresh this Flero tab.",
+    };
     window.postMessage({ channel: "flero-ext-res", id, response: result }, ORIGIN);
-  });
+  }
 });
 
 chrome.runtime.onMessage.addListener((raw: unknown) => {

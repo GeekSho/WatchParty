@@ -6,7 +6,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { Maximize, Minimize, Volume1, Volume2, VolumeX } from "lucide-react";
+import { Maximize, Minimize, Volume1, Volume2, VolumeX, X } from "lucide-react";
 import type { MouseButton, RemoteInputEvent } from "../lib/extensionBridge";
 
 interface VideoStageProps {
@@ -79,6 +79,7 @@ export function VideoStage({
   const [muted, setMuted] = useState(true);
   const [volume, setVolume] = useState(0.8);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
 
   const isStreamLive = isLive && stream !== null;
   const canControl = isController && isStreamLive;
@@ -211,6 +212,27 @@ export function VideoStage({
             playsInline
             className="w-full h-full object-contain"
           />
+
+          {isStreamLive && error && error !== dismissedError && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              onPointerUp={(e) => e.stopPropagation()}
+              className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 rounded-lg border border-border-hairline bg-[#111110]/95 px-3 py-2 text-xs text-text-primary"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-[#FF4F1F]" />
+                <span className="truncate">{error}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setDismissedError(error)}
+                className="shrink-0 text-text-secondary hover:text-text-primary transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           {!isStreamLive && (
             <div className="absolute inset-0 bg-black flex flex-col items-center justify-center px-6 text-center flero-form-in">

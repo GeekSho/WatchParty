@@ -150,17 +150,28 @@ export async function attachTab(tabId: number): Promise<void> {
   if (attachedTabId !== null) await detachTab(attachedTabId);
 
   ensureEventListener();
-  await chrome.debugger.attach({ tabId }, CDP_VERSION);
-  attachedTabId = tabId;
+  try {
+    await chrome.debugger.attach({ tabId }, CDP_VERSION);
+    attachedTabId = tabId;
 
-  await sendCommand(tabId, "Target.setAutoAttach", {
-    autoAttach: true,
-    waitForDebuggerOnStart: false,
-    flatten: true,
-    filter: [{ type: "iframe", exclude: false }],
-  });
+    try {
+      await sendCommand(tabId, "Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+        filter: [{ type: "iframe", exclude: false }],
+      });
+    } catch {
+      // Ignore single rejected iframe auto-attach; keep main-tab debugger attached.
+    }
 
-  await refreshViewport(tabId);
+    await refreshViewport(tabId);
+  } catch (err) {
+    attachedTabId = null;
+    viewport = null;
+    heldModifiers.clear();
+    throw err;
+  }
 }
 
 async function dispatchMouse(tabId: number, input: MouseInputEvent): Promise<void> {

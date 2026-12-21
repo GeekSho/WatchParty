@@ -11,11 +11,13 @@ interface RoomHeaderProps {
   captureMode: "display" | "tab" | null;
   controlState: PublicControlState;
   isController: boolean;
+  hostSelfControl: boolean;
   isPendingSelf: boolean;
   hasPendingRequest: boolean;
   onRequestControl: () => void;
   onRespondControl: (accept: boolean) => void;
   onRevokeControl: () => void;
+  onToggleHostSelfControl: () => void;
   onBack: () => void;
   onSignOut: () => void;
   onReconnectStream: () => void;
@@ -33,11 +35,13 @@ function ControlActions({
   captureMode,
   controlState,
   isController,
+  hostSelfControl,
   isPendingSelf,
   hasPendingRequest,
   onRequestControl,
   onRespondControl,
   onRevokeControl,
+  onToggleHostSelfControl,
 }: Pick<
   RoomHeaderProps,
   | "isLive"
@@ -45,11 +49,13 @@ function ControlActions({
   | "captureMode"
   | "controlState"
   | "isController"
+  | "hostSelfControl"
   | "isPendingSelf"
   | "hasPendingRequest"
   | "onRequestControl"
   | "onRespondControl"
   | "onRevokeControl"
+  | "onToggleHostSelfControl"
 >) {
   if (!isLive) return null;
 
@@ -89,7 +95,24 @@ function ControlActions({
         </div>
       );
     }
-    return null;
+    if (hostSelfControl) {
+      return (
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-text-primary shrink-0">
+            <span className="w-2 h-2 rounded-full bg-[#FF4F1F]" />
+            <span className="hidden sm:inline">Controlling Tab</span>
+          </span>
+          <button type="button" onClick={onToggleHostSelfControl} className={ACTION_BTN}>
+            Stop Control
+          </button>
+        </div>
+      );
+    }
+    return (
+      <button type="button" onClick={onToggleHostSelfControl} className={ACTION_BTN}>
+        Control Tab
+      </button>
+    );
   }
 
   if (isLocalHost || !controlState.hostReady) return null;
@@ -132,11 +155,13 @@ export function RoomHeader({
   captureMode,
   controlState,
   isController,
+  hostSelfControl,
   isPendingSelf,
   hasPendingRequest,
   onRequestControl,
   onRespondControl,
   onRevokeControl,
+  onToggleHostSelfControl,
   onBack,
   onSignOut,
   onReconnectStream,
@@ -195,11 +220,13 @@ export function RoomHeader({
           captureMode={captureMode}
           controlState={controlState}
           isController={isController}
+          hostSelfControl={hostSelfControl}
           isPendingSelf={isPendingSelf}
           hasPendingRequest={hasPendingRequest}
           onRequestControl={onRequestControl}
           onRespondControl={onRespondControl}
           onRevokeControl={onRevokeControl}
+          onToggleHostSelfControl={onToggleHostSelfControl}
         />
 
         <div ref={menuRef} className="relative shrink-0">

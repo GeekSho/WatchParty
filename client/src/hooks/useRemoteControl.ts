@@ -34,11 +34,14 @@ export interface UseRemoteControlResult {
   controlError: string | null;
   extensionInstalled: boolean;
   isController: boolean;
+  hostSelfControl: boolean;
+  canControlVideo: boolean;
   isPendingSelf: boolean;
   hasPendingRequest: boolean;
   requestControl: () => void;
   respondControl: (accept: boolean) => void;
   revokeControl: () => void;
+  toggleHostSelfControl: () => Promise<void>;
   sendInput: (input: RemoteInputEvent) => void;
 }
 
@@ -78,6 +81,7 @@ export function useRemoteControl({
   );
   const [controlError, setControlError] = useState<string | null>(null);
   const [extensionInstalled, setExtensionInstalled] = useState(false);
+  const [hostSelfControl, setHostSelfControl] = useState(false);
 
   const pendingMoveRef = useRef<RemoteInputEvent | null>(null);
   const rafRef = useRef<number | null>(null);
@@ -87,6 +91,7 @@ export function useRemoteControl({
     roomId,
     isLocalHost,
     captureMode,
+    hostSelfControl,
     controllerSocketId: controlState.controllerSocketId,
     startTabCaptureStream,
     stopStream,
@@ -96,6 +101,7 @@ export function useRemoteControl({
     roomId,
     isLocalHost,
     captureMode,
+    hostSelfControl,
     controllerSocketId: controlState.controllerSocketId,
     startTabCaptureStream,
     stopStream,
@@ -129,12 +135,16 @@ export function useRemoteControl({
       }
       if (event === "CONTROL_DETACHED") {
         if (!ctx.isLocalHost) return;
+        setHostSelfControl(false);
         socket.emit("control:revoke", { roomId: ctx.roomId });
-        if (ctx.controllerSocketId) setControlError("Control detached from tab.");
+        if (ctx.controllerSocketId || ctx.hostSelfControl) {
+          setControlError("Control detached from tab.");
+        }
         return;
       }
-      if (event === "SESSION_ENDED" && ctx.isLocalHost && ctx.captureMode === "tab") {
-        ctx.stopStream();
+      if (event === "SESSION_ENDED") {
+        setHostSelfControl(false);
+        if (ctx.isLocalHost && ctx.captureMode === "tab") ctx.stopStream();
       }
     });
   }, [socket]);
@@ -183,10 +193,13 @@ export function useRemoteControl({
     }
     if (wasHostReadyRef.current && isLocalHost) {
       wasHostReadyRef.current = false;
+      setHostSelfControl(false);
       if (socket.connected && roomId) {
         socket.emit("control:host-ready", { roomId, ready: false });
       }
       void detachExtensionControl();
+    } else if (!hostControlReady) {
+      setHostSelfControl(false);
     }
   }, [hostControlReady, isLocalHost, roomId, socket]);
 
@@ -212,15 +225,16 @@ export function useRemoteControl({
     lastControllerRef.current = nextController;
 
     if (!nextController) {
-      void detachExtensionControl();
+      if (!latestRef.current.hostSelfControl) void detachExtensionControl();
       return;
     }
 
+    setHostSelfControl(false);
     let cancelled = false;
-    void attachExtensionControl().then((attached) => {
-      if (cancelled || attached) return;
+    void attachExtensionControl().then((res) => {
+      if (cancelled || res.ok) return;
       socket.emit("control:revoke", { roomId });
-      setControlError("Could not attach debugger to this tab.");
+      setControlError(res.error ?? "Could not attach debugger to this tab.");
     });
     return () => {
       cancelled = true;
@@ -228,13 +242,14 @@ export function useRemoteControl({
   }, [captureMode, controlState.controllerSocketId, isLocalHost, roomId, socket]);
 
   const isController = Boolean(socket.id && controlState.controllerSocketId === socket.id);
+  const canControlVideo = isController || (isLocalHost && hostSelfControl && captureMode === "tab");
   const isPendingSelf = Boolean(socket.id && controlState.pendingRequestSocketId === socket.id);
   const hasPendingRequest = isLocalHost && controlState.pendingRequestSocketId !== null;
 
   useEffect(() => {
-    if (!isController) cancelPendingMove();
+    if (!canControlVideo) cancelPendingMove();
     return cancelPendingMove;
-  }, [cancelPendingMove, isController]);
+  }, [cancelPendingMove, canControlVideo]);
 
   const requestControl = useCallback(() => {
     if (!roomId || isLocalHost) return;
@@ -254,10 +269,43 @@ export function useRemoteControl({
     socket.emit("control:revoke", { roomId });
   }, [roomId, socket]);
 
+  const toggleHostSelfControl = useCallback(async () => {
+    if (!isLocalHost || !isLive || captureMode !== "tab") return;
+    if (hostSelfControl) {
+      setHostSelfControl(false);
+      await detachExtensionControl();
+      return;
+    }
+    if (latestRef.current.controllerSocketId && roomId) {
+      socket.emit("control:revoke", { roomId });
+    }
+    const res = await attachExtensionControl();
+    if (!res.ok) {
+      setControlError(res.error ?? "Could not attach debugger.");
+      setHostSelfControl(false);
+      return;
+    }
+    setControlError(null);
+    setHostSelfControl(true);
+  }, [captureMode, hostSelfControl, isLive, isLocalHost, roomId, socket]);
+
   const sendInput = useCallback(
     (input: RemoteInputEvent) => {
-      if (!socket.id || latestRef.current.controllerSocketId !== socket.id) return;
-      const targetRoomId = latestRef.current.roomId;
+      const ctx = latestRef.current;
+      const isSelfMode = ctx.isLocalHost && ctx.hostSelfControl && ctx.captureMode === "tab";
+      const isViewerMode = Boolean(socket.id && ctx.controllerSocketId === socket.id);
+      if (!isSelfMode && !isViewerMode) return;
+
+      const emit = (evt: RemoteInputEvent, volatile: boolean) => {
+        if (isSelfMode) {
+          dispatchExtensionInput(evt);
+        } else if (volatile) {
+          socket.volatile.emit("control:input", { roomId: ctx.roomId, input: evt });
+        } else {
+          socket.emit("control:input", { roomId: ctx.roomId, input: evt });
+        }
+      };
+
       if (input.kind === "move") {
         pendingMoveRef.current = input;
         if (rafRef.current !== null) return;
@@ -265,8 +313,13 @@ export function useRemoteControl({
           rafRef.current = null;
           const move = pendingMoveRef.current;
           pendingMoveRef.current = null;
-          if (move && socket.id && latestRef.current.controllerSocketId === socket.id) {
-            socket.volatile.emit("control:input", { roomId: targetRoomId, input: move });
+          if (!move) return;
+          const cur = latestRef.current;
+          const stillSelf = cur.isLocalHost && cur.hostSelfControl && cur.captureMode === "tab";
+          const stillViewer = Boolean(socket.id && cur.controllerSocketId === socket.id);
+          if (stillSelf) dispatchExtensionInput(move);
+          else if (stillViewer) {
+            socket.volatile.emit("control:input", { roomId: cur.roomId, input: move });
           }
         });
         return;
@@ -278,8 +331,8 @@ export function useRemoteControl({
       }
       const stashed = pendingMoveRef.current;
       pendingMoveRef.current = null;
-      if (stashed) socket.volatile.emit("control:input", { roomId: targetRoomId, input: stashed });
-      socket.emit("control:input", { roomId: targetRoomId, input });
+      if (stashed) emit(stashed, true);
+      emit(input, false);
     },
     [socket],
   );
@@ -289,11 +342,14 @@ export function useRemoteControl({
     controlError,
     extensionInstalled,
     isController,
+    hostSelfControl,
+    canControlVideo,
     isPendingSelf,
     hasPendingRequest,
     requestControl,
     respondControl,
     revokeControl,
+    toggleHostSelfControl,
     sendInput,
   };
 }

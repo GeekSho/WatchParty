@@ -230,11 +230,14 @@ export default function App() {
     controlError,
     extensionInstalled,
     isController,
+    hostSelfControl,
+    canControlVideo,
     isPendingSelf,
     hasPendingRequest,
     requestControl,
     respondControl,
     revokeControl,
+    toggleHostSelfControl,
     sendInput,
   } = useRemoteControl({
     socket,
@@ -465,11 +468,13 @@ export default function App() {
         captureMode={captureMode}
         controlState={controlState}
         isController={isController}
+        hostSelfControl={hostSelfControl}
         isPendingSelf={isPendingSelf}
         hasPendingRequest={hasPendingRequest}
         onRequestControl={requestControl}
         onRespondControl={respondControl}
         onRevokeControl={revokeControl}
+        onToggleHostSelfControl={() => void toggleHostSelfControl()}
         onBack={handleBack}
         onSignOut={() => void supabase.auth.signOut()}
         onReconnectStream={() => {
@@ -487,7 +492,7 @@ export default function App() {
           isLive={isLive}
           isStarting={isStarting}
           isLocalHost={isLocalHost}
-          isController={isController}
+          isController={canControlVideo}
           sendInput={sendInput}
           extensionInstalled={extensionInstalled}
           captureMode={captureMode}

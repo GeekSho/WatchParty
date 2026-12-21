@@ -137,12 +137,18 @@ export async function getExtensionState(): Promise<ExtensionSessionState | null>
   }
 }
 
-export async function attachExtensionControl(): Promise<boolean> {
+export async function attachExtensionControl(): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await sendExtensionRequest({ type: "ATTACH_CONTROL" });
-    return res.ok && res.type === "ATTACH_CONTROL" && res.state.debuggerAttached;
-  } catch {
-    return false;
+    if (res.ok && res.type === "ATTACH_CONTROL" && res.state.debuggerAttached) {
+      return { ok: true };
+    }
+    return { ok: false, error: res.ok ? "Debugger failed to attach." : res.error };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Could not attach debugger.",
+    };
   }
 }
 
