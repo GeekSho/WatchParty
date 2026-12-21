@@ -47,7 +47,7 @@ const corsOrigin = (
 };
 
 const app = express();
-app.use(cors({ origin: corsOrigin }));
+app.use(cors({ origin: corsOrigin, allowedHeaders: ["Content-Type", "Authorization"] }));
 app.use(express.json());
 
 const httpServer = createServer(app);
@@ -58,6 +58,73 @@ const io = new Server(httpServer, {
 interface SupabaseUserResponse {
   id?: unknown;
   email?: unknown;
+}
+
+interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+const DEFAULT_STUN_SERVERS: IceServer[] = [
+  { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
+];
+
+const ICE_CACHE_TTL_MS = 5 * 60 * 1000;
+let iceCache: { servers: IceServer[]; expiresAt: number } | null = null;
+
+async function fetchIceServers(): Promise<IceServer[]> {
+  if (iceCache && Date.now() < iceCache.expiresAt) return iceCache.servers;
+
+  const domain = process.env.METERED_TURN_DOMAIN?.trim()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/+$/, "");
+  const apiKey = process.env.METERED_TURN_API_KEY?.trim();
+  if (!domain || !apiKey) return DEFAULT_STUN_SERVERS;
+
+  try {
+    const res = await fetch(
+      `https://${domain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`,
+      { signal: AbortSignal.timeout(4000) },
+    );
+    if (!res.ok) {
+      console.warn(`[ice] Metered credentials request failed: HTTP ${res.status}`);
+      return DEFAULT_STUN_SERVERS;
+    }
+
+    const data: unknown = await res.json();
+    if (!Array.isArray(data) || data.length === 0) {
+      console.warn("[ice] Metered credentials response was not a non-empty array");
+      return DEFAULT_STUN_SERVERS;
+    }
+
+    const servers: IceServer[] = [...DEFAULT_STUN_SERVERS, ...(data as IceServer[])];
+    iceCache = { servers, expiresAt: Date.now() + ICE_CACHE_TTL_MS };
+    return servers;
+  } catch (err) {
+    console.warn(`[ice] Failed to fetch Metered TURN credentials: ${err instanceof Error ? err.message : "unknown error"}`);
+    return DEFAULT_STUN_SERVERS;
+  }
+}
+
+async function verifySupabaseToken(token: string): Promise<{ id: string; email: string } | null> {
+  try {
+    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        apikey: SUPABASE_PUBLISHABLE_KEY,
+      },
+    });
+    if (!res.ok) return null;
+
+    const user = (await res.json()) as SupabaseUserResponse;
+    if (typeof user.id !== "string" || !user.id || typeof user.email !== "string" || !user.email) {
+      return null;
+    }
+    return { id: user.id, email: user.email.toLowerCase() };
+  } catch {
+    return null;
+  }
 }
 
 interface RoomStreamState {
@@ -129,30 +196,15 @@ io.use(async (socket, next) => {
     return;
   }
 
-  try {
-    const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        apikey: SUPABASE_PUBLISHABLE_KEY,
-      },
-    });
-    if (!res.ok) {
-      next(new Error("unauthorized"));
-      return;
-    }
-
-    const user = (await res.json()) as SupabaseUserResponse;
-    if (typeof user.id !== "string" || !user.id || typeof user.email !== "string" || !user.email) {
-      next(new Error("unauthorized"));
-      return;
-    }
-
-    socket.data.userId = user.id;
-    socket.data.email = user.email.toLowerCase();
-    next();
-  } catch {
+  const user = await verifySupabaseToken(token);
+  if (!user) {
     next(new Error("unauthorized"));
+    return;
   }
+
+  socket.data.userId = user.id;
+  socket.data.email = user.email;
+  next();
 });
 
 registerChatHandlers(io);
@@ -160,6 +212,24 @@ registerChatRoutes(app);
 
 app.get("/health", (_req, res) => {
   res.json({ ok: true });
+});
+
+app.get("/api/ice-servers", async (req, res) => {
+  const authHeader = req.headers.authorization;
+  const token = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const user = await verifySupabaseToken(token);
+  if (!user) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const iceServers = await fetchIceServers();
+  res.status(200).json({ iceServers });
 });
 
 io.on("connection", (socket) => {
