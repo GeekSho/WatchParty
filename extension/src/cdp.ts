@@ -24,7 +24,8 @@ const FS_STYLE_ID = "__flero_fs_style";
 const FS_STYLE_CSS = [
   'html[data-flero-fs-active="1"], html[data-flero-fs-active="1"] body { overflow: hidden !important; }',
   '[data-flero-fs="1"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; background: #000 !important; }',
-  '[data-flero-fs="1"] video { width: 100% !important; height: 100% !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }',
+  '[data-flero-fs="1"] video { width: 100% !important; height: 100% !important; min-width: 100% !important; min-height: 100% !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }',
+  '[data-flero-fs-vwrap="1"] { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; overflow: visible !important; }',
   '[data-flero-fs-ancestor="1"] { transform: none !important; filter: none !important; perspective: none !important; contain: none !important; overflow: visible !important; z-index: auto !important; }',
 ].join("\n");
 const FS_INSTALL_EXPR = `(() => {
@@ -55,6 +56,9 @@ const FS_INSTALL_EXPR = `(() => {
     for (const node of document.querySelectorAll('[data-flero-fs-ancestor="1"]')) {
       node.removeAttribute("data-flero-fs-ancestor");
     }
+    for (const node of document.querySelectorAll('[data-flero-fs-vwrap="1"]')) {
+      node.removeAttribute("data-flero-fs-vwrap");
+    }
     document.documentElement.removeAttribute("data-flero-fs-active");
     fakeVisualEl = null;
     fakeReportedEl = null;
@@ -71,6 +75,14 @@ const FS_INSTALL_EXPR = `(() => {
     fakeReportedEl = target;
     fakeVisualEl = visual;
     visual.setAttribute("data-flero-fs", "1");
+    const vid = visual.querySelector("video");
+    if (vid) {
+      let vw = vid.parentElement;
+      while (vw && vw !== visual) {
+        vw.setAttribute("data-flero-fs-vwrap", "1");
+        vw = vw.parentElement;
+      }
+    }
     document.documentElement.setAttribute("data-flero-fs-active", "1");
     let p = visual.parentElement;
     while (p && p !== document.documentElement) {
