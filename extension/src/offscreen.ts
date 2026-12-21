@@ -112,7 +112,7 @@ function notifyBackground(msg: Record<string, unknown>): void {
 }
 
 function teardown(emitStop: boolean, reason: string): void {
-  console.warn("[offscreen] teardown reason:", reason);
+  console.log("[offscreen] teardown reason:", reason);
   clearIdleTimer();
   const roomId = activeRoomId;
   activeRoomId = null;
@@ -227,11 +227,10 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
     sock.emit("room:join", { roomId });
     sock.emit("webrtc:start-stream", { roomId });
     sock.emit("control:host-ready", { roomId, ready: true });
-    for (const [viewerSocketId, pc] of peers.entries()) {
-      if (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed") {
-        void restartPeerIce(viewerSocketId, pc).catch(() => {});
-      }
+    for (const viewerSocketId of Array.from(peers.keys())) {
+      closePeer(viewerSocketId);
     }
+    pendingIce.clear();
   });
 
   sock.on("webrtc:stream-state", (payload?: StreamStatePayload) => {

@@ -300,7 +300,10 @@ export default function App() {
       });
     };
 
-    const joinRoom = () => socket.emit("room:join", { roomId: activeRoomId });
+    const joinRoom = () => {
+      socket.emit("room:join", { roomId: activeRoomId });
+      socket.emit("webrtc:request-state", { roomId: activeRoomId });
+    };
     const onRoomDisconnect = () => {
       clearAllTyping();
       setActiveCount(1);
