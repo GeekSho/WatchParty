@@ -17,7 +17,7 @@ interface RoomHeaderProps {
   onRequestControl: () => void;
   onRespondControl: (accept: boolean) => void;
   onRevokeControl: () => void;
-  onToggleHostSelfControl: () => void;
+  onDisableHostControl: () => void;
   onBack: () => void;
   onSignOut: () => void;
   onReconnectStream: () => void;
@@ -41,7 +41,7 @@ function ControlActions({
   onRequestControl,
   onRespondControl,
   onRevokeControl,
-  onToggleHostSelfControl,
+  onDisableHostControl,
 }: Pick<
   RoomHeaderProps,
   | "isLive"
@@ -55,7 +55,7 @@ function ControlActions({
   | "onRequestControl"
   | "onRespondControl"
   | "onRevokeControl"
-  | "onToggleHostSelfControl"
+  | "onDisableHostControl"
 >) {
   if (!isLive) return null;
 
@@ -102,17 +102,13 @@ function ControlActions({
             <span className="w-2 h-2 rounded-full bg-[#FF4F1F]" />
             <span className="hidden sm:inline">Controlling Tab</span>
           </span>
-          <button type="button" onClick={onToggleHostSelfControl} className={ACTION_BTN}>
+          <button type="button" onClick={onDisableHostControl} className={ACTION_BTN}>
             Stop Control
           </button>
         </div>
       );
     }
-    return (
-      <button type="button" onClick={onToggleHostSelfControl} className={ACTION_BTN}>
-        Control Tab
-      </button>
-    );
+    return null;
   }
 
   if (isLocalHost || !controlState.hostReady) return null;
@@ -161,7 +157,7 @@ export function RoomHeader({
   onRequestControl,
   onRespondControl,
   onRevokeControl,
-  onToggleHostSelfControl,
+  onDisableHostControl,
   onBack,
   onSignOut,
   onReconnectStream,
@@ -226,7 +222,7 @@ export function RoomHeader({
           onRequestControl={onRequestControl}
           onRespondControl={onRespondControl}
           onRevokeControl={onRevokeControl}
-          onToggleHostSelfControl={onToggleHostSelfControl}
+          onDisableHostControl={onDisableHostControl}
         />
 
         <div ref={menuRef} className="relative shrink-0">

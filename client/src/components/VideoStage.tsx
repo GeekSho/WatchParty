@@ -15,6 +15,13 @@ interface VideoStageProps {
   isStarting: boolean;
   isLocalHost: boolean;
   isController: boolean;
+  canClickToControlHost: boolean;
+  onEnableHostControl: (initialClick?: {
+    nx: number;
+    ny: number;
+    button: "left" | "middle" | "right";
+    clickCount: 1 | 2;
+  }) => Promise<boolean>;
   sendInput: (input: RemoteInputEvent) => void;
   extensionInstalled: boolean;
   captureMode: "display" | "tab" | null;
@@ -67,6 +74,8 @@ export function VideoStage({
   isStarting,
   isLocalHost,
   isController,
+  canClickToControlHost,
+  onEnableHostControl,
   sendInput,
   extensionInstalled,
   error,
@@ -141,11 +150,27 @@ export function VideoStage({
     kind: "down" | "up",
     e: ReactPointerEvent<HTMLDivElement>,
   ) => {
-    if (!canControl || !videoRef.current) return;
+    const video = videoRef.current;
+    if (!video) return;
     const button = MOUSE_BUTTON_MAP[e.button];
     if (!button) return;
+
+    if (kind === "down" && !isController && canClickToControlHost && isStreamLive) {
+      const coords = getVideoCoords(video, e.clientX, e.clientY);
+      if (!coords) return;
+      containerRef.current?.focus();
+      void onEnableHostControl({
+        nx: coords.nx,
+        ny: coords.ny,
+        button,
+        clickCount: e.detail >= 2 ? 2 : 1,
+      });
+      return;
+    }
+
+    if (!canControl) return;
     if (kind === "down") containerRef.current?.focus();
-    const coords = getVideoCoords(videoRef.current, e.clientX, e.clientY);
+    const coords = getVideoCoords(video, e.clientX, e.clientY);
     if (!coords) return;
     sendInput({ kind, ...coords, button, clickCount: e.detail >= 2 ? 2 : 1 });
   };
@@ -203,7 +228,7 @@ export function VideoStage({
           onKeyUp={(e) => handleKey("keyup", e)}
           className={`relative aspect-video lg:aspect-auto lg:flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden ${
             canControl ? "outline-none focus:ring-1 focus:ring-[#FF4F1F]/60" : ""
-          }`}
+          } ${canClickToControlHost ? "cursor-pointer" : ""}`}
         >
           <video
             ref={videoRef}

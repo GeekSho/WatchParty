@@ -29,6 +29,13 @@ export interface UseRemoteControlParams {
   stopStream: () => void;
 }
 
+export interface InitialHostClick {
+  nx: number;
+  ny: number;
+  button: "left" | "middle" | "right";
+  clickCount: 1 | 2;
+}
+
 export interface UseRemoteControlResult {
   controlState: PublicControlState;
   controlError: string | null;
@@ -36,12 +43,14 @@ export interface UseRemoteControlResult {
   isController: boolean;
   hostSelfControl: boolean;
   canControlVideo: boolean;
+  canClickToControlHost: boolean;
   isPendingSelf: boolean;
   hasPendingRequest: boolean;
   requestControl: () => void;
   respondControl: (accept: boolean) => void;
   revokeControl: () => void;
-  toggleHostSelfControl: () => Promise<void>;
+  enableHostSelfControl: (initialClick?: InitialHostClick) => Promise<boolean>;
+  disableHostSelfControl: () => void;
   sendInput: (input: RemoteInputEvent) => void;
 }
 
@@ -87,6 +96,7 @@ export function useRemoteControl({
   const rafRef = useRef<number | null>(null);
   const wasHostReadyRef = useRef(false);
   const lastControllerRef = useRef<string | null>(null);
+  const hostAttachInFlightRef = useRef(false);
   const latestRef = useRef({
     roomId,
     isLocalHost,
@@ -243,6 +253,12 @@ export function useRemoteControl({
 
   const isController = Boolean(socket.id && controlState.controllerSocketId === socket.id);
   const canControlVideo = isController || (isLocalHost && hostSelfControl && captureMode === "tab");
+  const canClickToControlHost =
+    isLocalHost &&
+    isLive &&
+    captureMode === "tab" &&
+    !controlState.controllerSocketId &&
+    !hostSelfControl;
   const isPendingSelf = Boolean(socket.id && controlState.pendingRequestSocketId === socket.id);
   const hasPendingRequest = isLocalHost && controlState.pendingRequestSocketId !== null;
 
@@ -269,25 +285,44 @@ export function useRemoteControl({
     socket.emit("control:revoke", { roomId });
   }, [roomId, socket]);
 
-  const toggleHostSelfControl = useCallback(async () => {
-    if (!isLocalHost || !isLive || captureMode !== "tab") return;
-    if (hostSelfControl) {
-      setHostSelfControl(false);
-      await detachExtensionControl();
-      return;
-    }
-    if (latestRef.current.controllerSocketId && roomId) {
-      socket.emit("control:revoke", { roomId });
-    }
-    const res = await attachExtensionControl();
-    if (!res.ok) {
-      setControlError(res.error ?? "Could not attach debugger.");
-      setHostSelfControl(false);
-      return;
-    }
-    setControlError(null);
-    setHostSelfControl(true);
-  }, [captureMode, hostSelfControl, isLive, isLocalHost, roomId, socket]);
+  const enableHostSelfControl = useCallback(
+    async (initialClick?: InitialHostClick): Promise<boolean> => {
+      if (
+        !isLocalHost ||
+        !isLive ||
+        captureMode !== "tab" ||
+        controlState.controllerSocketId !== null
+      ) {
+        return false;
+      }
+      if (hostSelfControl) return true;
+      if (hostAttachInFlightRef.current) return false;
+
+      hostAttachInFlightRef.current = true;
+      try {
+        const res = await attachExtensionControl();
+        if (!res.ok) {
+          setControlError(res.error ?? "Could not attach debugger.");
+          return false;
+        }
+        setControlError(null);
+        setHostSelfControl(true);
+        if (initialClick) {
+          dispatchExtensionInput({ kind: "down", ...initialClick });
+          dispatchExtensionInput({ kind: "up", ...initialClick });
+        }
+        return true;
+      } finally {
+        hostAttachInFlightRef.current = false;
+      }
+    },
+    [captureMode, controlState.controllerSocketId, hostSelfControl, isLive, isLocalHost],
+  );
+
+  const disableHostSelfControl = useCallback(() => {
+    setHostSelfControl(false);
+    void detachExtensionControl();
+  }, []);
 
   const sendInput = useCallback(
     (input: RemoteInputEvent) => {
@@ -344,12 +379,14 @@ export function useRemoteControl({
     isController,
     hostSelfControl,
     canControlVideo,
+    canClickToControlHost,
     isPendingSelf,
     hasPendingRequest,
     requestControl,
     respondControl,
     revokeControl,
-    toggleHostSelfControl,
+    enableHostSelfControl,
+    disableHostSelfControl,
     sendInput,
   };
 }
