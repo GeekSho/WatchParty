@@ -7,6 +7,7 @@ import { RoomChat, type SystemLogEntry } from "./components/RoomChat";
 import { RoomHeader } from "./components/RoomHeader";
 import { RoomSettingsModal } from "./components/RoomSettingsModal";
 import { VideoStage } from "./components/VideoStage";
+import { useRemoteControl } from "./hooks/useRemoteControl";
 import { useWebRTCStream } from "./hooks/useWebRTCStream";
 import { socket } from "./lib/socket";
 import { supabase } from "./lib/supabase";
@@ -213,10 +214,38 @@ export default function App() {
     isLive,
     isStarting,
     isLocalHost,
+    captureMode,
     error: streamError,
     startStream,
+    startTabCaptureStream,
     stopStream,
   } = useWebRTCStream(socket, activeRoomId);
+
+  const viewerName = session
+    ? profiles[session.user.id]?.username?.trim() || (session.user.email ?? "Viewer").split("@")[0]
+    : "Viewer";
+
+  const {
+    controlState,
+    controlError,
+    extensionInstalled,
+    isController,
+    isPendingSelf,
+    hasPendingRequest,
+    requestControl,
+    respondControl,
+    revokeControl,
+    sendInput,
+  } = useRemoteControl({
+    socket,
+    roomId: activeRoomId,
+    isLive,
+    isLocalHost,
+    captureMode,
+    viewerName,
+    startTabCaptureStream,
+    stopStream,
+  });
 
   const clearTypingTimers = useCallback(() => {
     for (const timer of typingTimersRef.current.values()) window.clearTimeout(timer);
@@ -432,6 +461,15 @@ export default function App() {
         isLive={isLive}
         connected={connected}
         canManageRoom={isRoomOwner}
+        isLocalHost={isLocalHost}
+        captureMode={captureMode}
+        controlState={controlState}
+        isController={isController}
+        isPendingSelf={isPendingSelf}
+        hasPendingRequest={hasPendingRequest}
+        onRequestControl={requestControl}
+        onRespondControl={respondControl}
+        onRevokeControl={revokeControl}
         onBack={handleBack}
         onSignOut={() => void supabase.auth.signOut()}
         onReconnectStream={() => {
@@ -449,7 +487,11 @@ export default function App() {
           isLive={isLive}
           isStarting={isStarting}
           isLocalHost={isLocalHost}
-          error={streamError}
+          isController={isController}
+          sendInput={sendInput}
+          extensionInstalled={extensionInstalled}
+          captureMode={captureMode}
+          error={streamError ?? controlError}
           startStream={() => void startStream()}
           stopStream={stopStream}
         />

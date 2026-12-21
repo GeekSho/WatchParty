@@ -39,13 +39,30 @@ interface CaptureControllerLike {
 }
 type CaptureControllerCtor = new () => CaptureControllerLike;
 
+type CaptureMode = "display" | "tab" | null;
+
+interface TabCaptureTrackMandatory {
+  chromeMediaSource: "tab";
+  chromeMediaSourceId: string;
+  maxWidth?: number;
+  maxHeight?: number;
+  maxFrameRate?: number;
+}
+
+interface TabCaptureConstraints {
+  audio: { mandatory: Pick<TabCaptureTrackMandatory, "chromeMediaSource" | "chromeMediaSourceId"> };
+  video: { mandatory: TabCaptureTrackMandatory };
+}
+
 export interface UseWebRTCStreamResult {
   stream: MediaStream | null;
   isLive: boolean;
   isStarting: boolean;
   isLocalHost: boolean;
+  captureMode: CaptureMode;
   error: string | null;
   startStream: () => Promise<void>;
+  startTabCaptureStream: (streamId: string) => Promise<void>;
   stopStream: () => void;
 }
 
@@ -97,10 +114,13 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
   const [isLive, setIsLive] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
   const [isLocalHost, setIsLocalHost] = useState(false);
+  const [captureMode, setCaptureMode] = useState<CaptureMode>(null);
   const [error, setError] = useState<string | null>(null);
 
   const localStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
   const isLocalHostRef = useRef(false);
+  const isStartingRef = useRef(false);
   const roomIdRef = useRef<string | null>(roomId);
   const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const statsTimersRef = useRef<Map<string, number>>(new Map());
@@ -124,12 +144,19 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     iceQueuesRef.current.clear();
   }, []);
 
+  const closeAudioContext = useCallback(() => {
+    void audioCtxRef.current?.close();
+    audioCtxRef.current = null;
+  }, []);
+
   const resetLocalState = useCallback(
     (emitStop: boolean) => {
       const wasHost = isLocalHostRef.current;
       stopMediaTracks(localStreamRef.current, stopRef.current);
       localStreamRef.current = null;
+      closeAudioContext();
       isLocalHostRef.current = false;
+      isStartingRef.current = false;
       closeAllPeers();
       if (emitStop && wasHost && socket.connected) {
         socket.emit("webrtc:stop-stream", { roomId: roomIdRef.current });
@@ -138,8 +165,9 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       setIsLocalHost(false);
       setIsLive(false);
       setIsStarting(false);
+      setCaptureMode(null);
     },
-    [closeAllPeers, socket],
+    [closeAllPeers, closeAudioContext, socket],
   );
 
   const stopStream = useCallback(() => {
@@ -151,9 +179,29 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     stopRef.current = stopStream;
   }, [stopStream]);
 
+  const activateLocalStream = useCallback(
+    (media: MediaStream, activeRoom: string, mode: Exclude<CaptureMode, null>) => {
+      const videoTrack = media.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.contentHint = "detail";
+        videoTrack.addEventListener("ended", stopRef.current);
+      }
+      closeAllPeers();
+      localStreamRef.current = media;
+      isLocalHostRef.current = true;
+      setStream(media);
+      setIsLocalHost(true);
+      setIsLive(true);
+      setCaptureMode(mode);
+      socket.emit("webrtc:start-stream", { roomId: activeRoom });
+    },
+    [closeAllPeers, socket],
+  );
+
   const startStream = useCallback(async () => {
     const activeRoom = roomIdRef.current;
-    if (!activeRoom || isLocalHostRef.current) return;
+    if (!activeRoom || isLocalHostRef.current || isStartingRef.current) return;
+    isStartingRef.current = true;
     setIsStarting(true);
     setError(null);
 
@@ -193,26 +241,70 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
         return;
       }
 
-      const videoTrack = media.getVideoTracks()[0];
-      if (videoTrack) {
-        videoTrack.contentHint = "detail";
-        videoTrack.addEventListener("ended", stopRef.current);
-      }
-
-      closeAllPeers();
-      localStreamRef.current = media;
-      isLocalHostRef.current = true;
-      setStream(media);
-      setIsLocalHost(true);
-      setIsLive(true);
-      socket.emit("webrtc:start-stream", { roomId: activeRoom });
+      activateLocalStream(media, activeRoom, "display");
     } catch (err) {
       const message = err instanceof Error ? err.message : "Screen capture cancelled.";
       setError(message);
     } finally {
+      isStartingRef.current = false;
       setIsStarting(false);
     }
-  }, [closeAllPeers, socket]);
+  }, [activateLocalStream]);
+
+  const startTabCaptureStream = useCallback(
+    async (streamId: string) => {
+      const activeRoom = roomIdRef.current;
+      if (!activeRoom || isLocalHostRef.current || isStartingRef.current) return;
+      isStartingRef.current = true;
+      setIsStarting(true);
+      setError(null);
+
+      try {
+        const constraints: TabCaptureConstraints = {
+          audio: {
+            mandatory: {
+              chromeMediaSource: "tab",
+              chromeMediaSourceId: streamId,
+            },
+          },
+          video: {
+            mandatory: {
+              chromeMediaSource: "tab",
+              chromeMediaSourceId: streamId,
+              maxWidth: 1920,
+              maxHeight: 1080,
+              maxFrameRate: 30,
+            },
+          },
+        };
+        const media = await navigator.mediaDevices.getUserMedia(
+          constraints as unknown as MediaStreamConstraints,
+        );
+
+        if (roomIdRef.current !== activeRoom) {
+          stopMediaTracks(media, stopRef.current);
+          return;
+        }
+
+        const audioTrack = media.getAudioTracks()[0];
+        if (audioTrack) {
+          closeAudioContext();
+          const ctx = new AudioContext();
+          ctx.createMediaStreamSource(new MediaStream([audioTrack])).connect(ctx.destination);
+          audioCtxRef.current = ctx;
+        }
+
+        activateLocalStream(media, activeRoom, "tab");
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Tab capture failed.";
+        setError(message);
+      } finally {
+        isStartingRef.current = false;
+        setIsStarting(false);
+      }
+    },
+    [activateLocalStream, closeAudioContext],
+  );
 
   useEffect(() => {
     if (!roomId) {
@@ -511,5 +603,15 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     };
   }, [resetLocalState, roomId, socket]);
 
-  return { stream, isLive, isStarting, isLocalHost, error, startStream, stopStream };
+  return {
+    stream,
+    isLive,
+    isStarting,
+    isLocalHost,
+    captureMode,
+    error,
+    startStream,
+    startTabCaptureStream,
+    stopStream,
+  };
 }

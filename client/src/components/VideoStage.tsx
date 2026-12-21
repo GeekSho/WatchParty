@@ -1,14 +1,58 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import { Maximize, Minimize, Volume1, Volume2, VolumeX } from "lucide-react";
+import type { MouseButton, RemoteInputEvent } from "../lib/extensionBridge";
 
 interface VideoStageProps {
   stream: MediaStream | null;
   isLive: boolean;
   isStarting: boolean;
   isLocalHost: boolean;
+  isController: boolean;
+  sendInput: (input: RemoteInputEvent) => void;
+  extensionInstalled: boolean;
+  captureMode: "display" | "tab" | null;
   error?: string | null;
   startStream: () => void;
   stopStream: () => void;
+}
+
+const MOUSE_BUTTON_MAP: Record<number, MouseButton> = {
+  0: "left",
+  1: "middle",
+  2: "right",
+};
+
+function getVideoCoords(
+  video: HTMLVideoElement,
+  clientX: number,
+  clientY: number,
+): { nx: number; ny: number } | null {
+  const { videoWidth, videoHeight } = video;
+  const rect = video.getBoundingClientRect();
+  if (!videoWidth || !videoHeight || !rect.width || !rect.height) return null;
+
+  const videoRatio = videoWidth / videoHeight;
+  const boxRatio = rect.width / rect.height;
+  const renderW = videoRatio > boxRatio ? rect.width : rect.height * videoRatio;
+  const renderH = videoRatio > boxRatio ? rect.width / videoRatio : rect.height;
+  const offsetX = rect.left + (rect.width - renderW) / 2;
+  const offsetY = rect.top + (rect.height - renderH) / 2;
+
+  const relX = clientX - offsetX;
+  const relY = clientY - offsetY;
+  if (relX < 0 || relX > renderW || relY < 0 || relY > renderH) return null;
+
+  return {
+    nx: Math.min(1, Math.max(0, relX / renderW)),
+    ny: Math.min(1, Math.max(0, relY / renderH)),
+  };
 }
 
 function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
@@ -22,6 +66,9 @@ export function VideoStage({
   isLive,
   isStarting,
   isLocalHost,
+  isController,
+  sendInput,
+  extensionInstalled,
   error,
   startStream,
   stopStream,
@@ -34,6 +81,7 @@ export function VideoStage({
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   const isStreamLive = isLive && stream !== null;
+  const canControl = isController && isStreamLive;
   const effectiveMuted = isLocalHost ? true : muted;
   const sliderPct = Math.round((effectiveMuted ? 0 : volume) * 100);
 
@@ -67,6 +115,56 @@ export function VideoStage({
     video.volume = isLocalHost ? 0 : volume;
   }, [effectiveMuted, isLocalHost, volume, stream]);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !canControl) return;
+    const onWheel = (e: WheelEvent) => {
+      const video = videoRef.current;
+      if (!video) return;
+      e.preventDefault();
+      const coords = getVideoCoords(video, e.clientX, e.clientY);
+      if (!coords) return;
+      sendInput({ kind: "wheel", ...coords, deltaX: e.deltaX, deltaY: e.deltaY });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [canControl, sendInput]);
+
+  const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!canControl || !videoRef.current) return;
+    const coords = getVideoCoords(videoRef.current, e.clientX, e.clientY);
+    if (coords) sendInput({ kind: "move", ...coords });
+  };
+
+  const handlePointerButton = (
+    kind: "down" | "up",
+    e: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (!canControl || !videoRef.current) return;
+    const button = MOUSE_BUTTON_MAP[e.button];
+    if (!button) return;
+    if (kind === "down") containerRef.current?.focus();
+    const coords = getVideoCoords(videoRef.current, e.clientX, e.clientY);
+    if (!coords) return;
+    sendInput({ kind, ...coords, button, clickCount: e.detail >= 2 ? 2 : 1 });
+  };
+
+  const handleKey = (kind: "keydown" | "keyup", e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!canControl) return;
+    if (!(e.key === "Escape" && isFullscreen)) e.preventDefault();
+    sendInput({
+      kind,
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode || e.which,
+      text: e.key.length === 1 ? e.key : undefined,
+      altKey: e.altKey,
+      ctrlKey: e.ctrlKey,
+      metaKey: e.metaKey,
+      shiftKey: e.shiftKey,
+    });
+  };
+
   const handleFullscreen = () => {
     const el = containerRef.current;
     if (!el) return;
@@ -93,7 +191,18 @@ export function VideoStage({
       <div className="lg:flex-1 min-h-0 rounded-2xl bg-[#000000] border border-border-hairline overflow-hidden flex flex-col flero-form-in">
         <div
           ref={containerRef}
-          className="relative aspect-video lg:aspect-auto lg:flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden"
+          tabIndex={canControl ? 0 : undefined}
+          onPointerMove={handlePointerMove}
+          onPointerDown={(e) => handlePointerButton("down", e)}
+          onPointerUp={(e) => handlePointerButton("up", e)}
+          onContextMenu={(e) => {
+            if (canControl) e.preventDefault();
+          }}
+          onKeyDown={(e) => handleKey("keydown", e)}
+          onKeyUp={(e) => handleKey("keyup", e)}
+          className={`relative aspect-video lg:aspect-auto lg:flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden ${
+            canControl ? "outline-none focus:ring-1 focus:ring-[#FF4F1F]/60" : ""
+          }`}
         >
           <video
             ref={videoRef}
@@ -116,14 +225,21 @@ export function VideoStage({
                 {overlayCopy}
               </p>
               {!isLive && (
-                <button
-                  type="button"
-                  disabled={isStarting}
-                  onClick={startStream}
-                  className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
-                >
-                  {isStarting ? "Starting..." : "Start Stream"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={isStarting}
+                    onClick={startStream}
+                    className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
+                  >
+                    {isStarting ? "Starting..." : "Start Stream"}
+                  </button>
+                  {extensionInstalled && (
+                    <p className="mt-3 text-xs text-text-muted">
+                      For remote control, open any tab and click the Flero extension.
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}

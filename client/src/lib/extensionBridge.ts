@@ -1,0 +1,180 @@
+export type MouseButton = "left" | "middle" | "right";
+
+export type MouseInputEvent =
+  | { kind: "move"; nx: number; ny: number }
+  | {
+      kind: "down" | "up";
+      nx: number;
+      ny: number;
+      button: MouseButton;
+      clickCount?: 1 | 2;
+    }
+  | {
+      kind: "wheel";
+      nx: number;
+      ny: number;
+      deltaX: number;
+      deltaY: number;
+    };
+
+export interface KeyInputEvent {
+  kind: "keydown" | "keyup";
+  key: string;
+  code: string;
+  keyCode: number;
+  text?: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+}
+
+export type RemoteInputEvent = MouseInputEvent | KeyInputEvent;
+
+export interface ExtensionSessionState {
+  active: boolean;
+  targetTabId: number | null;
+  targetTitle: string | null;
+  consumerTabId: number | null;
+  debuggerAttached: boolean;
+}
+
+export type BridgeRequest =
+  | { type: "PING" }
+  | { type: "START_TAB_CAPTURE"; targetTabId: number; targetTitle?: string | null }
+  | { type: "ATTACH_CONTROL"; targetTabId?: number }
+  | { type: "DETACH_CONTROL" }
+  | { type: "DISPATCH_INPUT"; input: RemoteInputEvent }
+  | { type: "GET_STATE" }
+  | { type: "KILL_SWITCH" };
+
+export type BridgeResponse =
+  | { ok: true; type: "PING"; version: string }
+  | { ok: true; type: "START_TAB_CAPTURE" | "ATTACH_CONTROL" | "DETACH_CONTROL" | "GET_STATE"; state: ExtensionSessionState }
+  | { ok: true; type: "DISPATCH_INPUT" | "KILL_SWITCH" }
+  | { ok: false; error: string };
+
+export type ExtensionEventName = "TAB_CAPTURE_READY" | "CONTROL_DETACHED" | "SESSION_ENDED";
+export type ExtensionEventHandler = (event: string, payload: unknown) => void;
+
+interface IncomingMessage {
+  channel?: unknown;
+  id?: unknown;
+  response?: unknown;
+  event?: unknown;
+  payload?: unknown;
+}
+
+interface PendingRequest {
+  resolve: (value: unknown) => void;
+  timer: number;
+}
+
+const REQ_CHANNEL = "flero-ext-req";
+const pending = new Map<string, PendingRequest>();
+const subscribers = new Set<ExtensionEventHandler>();
+let listenerInitialized = false;
+
+function handleWindowMessage(event: MessageEvent<unknown>): void {
+  if (event.source !== window || event.origin !== window.location.origin) return;
+  const data = event.data as IncomingMessage | null;
+  if (!data || typeof data.channel !== "string") return;
+
+  if (data.channel === "flero-ext-res" && typeof data.id === "string") {
+    const entry = pending.get(data.id);
+    if (!entry) return;
+    window.clearTimeout(entry.timer);
+    pending.delete(data.id);
+    entry.resolve(data.response);
+    return;
+  }
+
+  if (data.channel === "flero-ext-event" && typeof data.event === "string") {
+    for (const handler of subscribers) handler(data.event, data.payload);
+  }
+}
+
+function ensureListener(): void {
+  if (listenerInitialized || typeof window === "undefined") return;
+  window.addEventListener("message", handleWindowMessage);
+  listenerInitialized = true;
+}
+
+export function sendExtensionRequest<T = BridgeResponse>(
+  payload: BridgeRequest,
+  timeoutMs = 2000,
+): Promise<T> {
+  ensureListener();
+  const id = crypto.randomUUID();
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(`Extension request timed out: ${payload.type}`));
+    }, timeoutMs);
+    pending.set(id, { resolve: resolve as (value: unknown) => void, timer });
+    window.postMessage({ channel: REQ_CHANNEL, id, payload }, window.location.origin);
+  });
+}
+
+export async function pingExtension(): Promise<{ installed: boolean; version?: string }> {
+  try {
+    const res = await sendExtensionRequest({ type: "PING" }, 600);
+    if (res.ok && res.type === "PING") {
+      return { installed: true, version: res.version };
+    }
+    return { installed: false };
+  } catch {
+    return { installed: false };
+  }
+}
+
+export async function getExtensionState(): Promise<ExtensionSessionState | null> {
+  try {
+    const res = await sendExtensionRequest({ type: "GET_STATE" });
+    return res.ok && res.type === "GET_STATE" ? res.state : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function attachExtensionControl(): Promise<boolean> {
+  try {
+    const res = await sendExtensionRequest({ type: "ATTACH_CONTROL" });
+    return res.ok && res.type === "ATTACH_CONTROL" && res.state.debuggerAttached;
+  } catch {
+    return false;
+  }
+}
+
+export async function detachExtensionControl(): Promise<void> {
+  try {
+    await sendExtensionRequest({ type: "DETACH_CONTROL" });
+  } catch {
+    // Ignore detach failures when extension is unavailable
+  }
+}
+
+export function dispatchExtensionInput(input: RemoteInputEvent): void {
+  if (typeof window === "undefined") return;
+  ensureListener();
+  window.postMessage(
+    { channel: REQ_CHANNEL, id: crypto.randomUUID(), payload: { type: "DISPATCH_INPUT", input } },
+    window.location.origin,
+  );
+}
+
+export async function killExtensionSession(): Promise<void> {
+  try {
+    await sendExtensionRequest({ type: "KILL_SWITCH" });
+  } catch {
+    // Ignore kill-switch failures when extension is unavailable
+  }
+}
+
+export function onExtensionEvent(handler: ExtensionEventHandler): () => void {
+  ensureListener();
+  subscribers.add(handler);
+  return () => {
+    subscribers.delete(handler);
+  };
+}
