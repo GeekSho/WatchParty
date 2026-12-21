@@ -27,6 +27,7 @@ let currentFps: StreamFps = 30;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let streamLive = false;
 const peers = new Map<string, RTCPeerConnection>();
+const pendingIce = new Map<string, RTCIceCandidateInit[]>();
 
 function getVideoTrack(): MediaStreamTrack | null {
   return stream?.getVideoTracks()[0] ?? null;
@@ -58,6 +59,7 @@ function syncIdleTimer(): void {
 }
 
 function closePeer(viewerSocketId: string): void {
+  pendingIce.delete(viewerSocketId);
   const pc = peers.get(viewerSocketId);
   if (!pc) return;
   peers.delete(viewerSocketId);
@@ -65,6 +67,25 @@ function closePeer(viewerSocketId: string): void {
   pc.onconnectionstatechange = null;
   pc.close();
   syncIdleTimer();
+}
+
+function queuePendingIce(viewerSocketId: string, candidate: RTCIceCandidateInit): void {
+  const queue = pendingIce.get(viewerSocketId);
+  if (queue) {
+    queue.push(candidate);
+    return;
+  }
+  pendingIce.set(viewerSocketId, [candidate]);
+}
+
+async function flushPendingIce(viewerSocketId: string, pc: RTCPeerConnection): Promise<void> {
+  const queue = pendingIce.get(viewerSocketId);
+  if (!queue?.length) return;
+  pendingIce.delete(viewerSocketId);
+  for (const candidate of queue) {
+    if (peers.get(viewerSocketId) !== pc) return;
+    await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+  }
 }
 
 function notifyBackground(msg: Record<string, unknown>): void {
@@ -84,6 +105,7 @@ function teardown(emitStop: boolean): void {
   for (const id of Array.from(peers.keys())) {
     closePeer(id);
   }
+  pendingIce.clear();
   clearIdleTimer();
 
   const currentStream = stream;
@@ -188,20 +210,29 @@ function attachSocketListeners(sock: Socket, roomId: string): void {
   sock.on(
     "webrtc:answer",
     (payload?: { fromSocketId?: string; sdp?: RTCSessionDescriptionInit }) => {
-      if (!payload?.fromSocketId || !payload.sdp) return;
-      const pc = peers.get(payload.fromSocketId);
+      const fromId = payload?.fromSocketId;
+      if (!fromId || !payload.sdp) return;
+      const pc = peers.get(fromId);
       if (!pc) return;
-      void pc.setRemoteDescription(new RTCSessionDescription(payload.sdp)).catch(() => {});
+      void pc
+        .setRemoteDescription(new RTCSessionDescription(payload.sdp))
+        .then(() => flushPendingIce(fromId, pc))
+        .catch(() => {});
     },
   );
 
   sock.on(
     "webrtc:ice-candidate",
     (payload?: { fromSocketId?: string; candidate?: RTCIceCandidateInit }) => {
-      if (!payload?.fromSocketId || !payload.candidate) return;
-      const pc = peers.get(payload.fromSocketId);
-      if (!pc) return;
-      void pc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => {});
+      const fromId = payload?.fromSocketId;
+      const candidate = payload?.candidate;
+      if (!fromId || !candidate) return;
+      const pc = peers.get(fromId);
+      if (pc?.remoteDescription) {
+        void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+        return;
+      }
+      queuePendingIce(fromId, candidate);
     },
   );
 

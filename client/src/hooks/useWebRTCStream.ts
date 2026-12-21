@@ -162,8 +162,21 @@ export function useWebRTCStream(
   const statsTimersRef = useRef<Map<string, number>>(new Map());
   const viewerPcRef = useRef<RTCPeerConnection | null>(null);
   const viewerHostIdRef = useRef<string | null>(null);
+  const viewerPendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const viewerRetryTimerRef = useRef<number | null>(null);
+  const isLiveRef = useRef(false);
   const iceQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const stopRef = useRef<() => void>(() => undefined);
+
+  useEffect(() => {
+    isLiveRef.current = isLive;
+  }, [isLive]);
+
+  const clearViewerRetryTimer = useCallback(() => {
+    if (viewerRetryTimerRef.current === null) return;
+    window.clearTimeout(viewerRetryTimerRef.current);
+    viewerRetryTimerRef.current = null;
+  }, []);
 
   useEffect(() => {
     roomIdRef.current = roomId;
@@ -179,6 +192,7 @@ export function useWebRTCStream(
   }, []);
 
   const closeAllPeers = useCallback(() => {
+    clearViewerRetryTimer();
     for (const timer of statsTimersRef.current.values()) window.clearInterval(timer);
     statsTimersRef.current.clear();
     for (const pc of hostPeersRef.current.values()) pc.close();
@@ -186,8 +200,9 @@ export function useWebRTCStream(
     viewerPcRef.current?.close();
     viewerPcRef.current = null;
     viewerHostIdRef.current = null;
+    viewerPendingIceRef.current = [];
     iceQueuesRef.current.clear();
-  }, []);
+  }, [clearViewerRetryTimer]);
 
   const closeAudioContext = useCallback(() => {
     void audioCtxRef.current?.close();
@@ -489,17 +504,21 @@ export function useWebRTCStream(
           resetLocalState(false);
           return;
         }
+        clearViewerRetryTimer();
         setOffscreenHostFlag(false);
         viewerPcRef.current?.close();
         viewerPcRef.current = null;
         viewerHostIdRef.current = null;
+        viewerPendingIceRef.current = [];
         iceQueuesRef.current.clear();
+        isLiveRef.current = false;
         setStream(null);
         setIsLive(false);
         setError(null);
         return;
       }
 
+      isLiveRef.current = true;
       setIsLive(true);
       if (hostSocketId === socket.id) return;
 
@@ -546,9 +565,11 @@ export function useWebRTCStream(
         typeof payload?.message === "string" && payload.message.trim()
           ? payload.message.trim()
           : "Room stream is full (max 5 viewers)";
+      clearViewerRetryTimer();
       viewerPcRef.current?.close();
       viewerPcRef.current = null;
       viewerHostIdRef.current = null;
+      viewerPendingIceRef.current = [];
       setStream(null);
       setError(message);
     };
@@ -567,7 +588,9 @@ export function useWebRTCStream(
       const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
       if (!fromId || !isSdpInit(payload?.sdp)) return;
 
+      clearViewerRetryTimer();
       viewerPcRef.current?.close();
+      viewerPendingIceRef.current = [];
       const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
       viewerPcRef.current = pc;
       viewerHostIdRef.current = fromId;
@@ -603,15 +626,29 @@ export function useWebRTCStream(
       pc.onconnectionstatechange = () => {
         if (pc.connectionState !== "failed" && pc.connectionState !== "closed") return;
         if (viewerPcRef.current !== pc) return;
+        const shouldRetry = pc.connectionState === "failed";
         pc.close();
         viewerPcRef.current = null;
         viewerHostIdRef.current = null;
+        viewerPendingIceRef.current = [];
         setStream(null);
+        if (!shouldRetry) return;
+        clearViewerRetryTimer();
+        viewerRetryTimerRef.current = window.setTimeout(() => {
+          viewerRetryTimerRef.current = null;
+          if (!isLiveRef.current || !roomIdRef.current || !socket.connected) return;
+          socket.emit("webrtc:viewer-ready", { roomId: roomIdRef.current });
+        }, 500);
       };
 
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-        await flushIceQueue(pc, fromId, iceQueuesRef.current);
+        const buffered = viewerPendingIceRef.current;
+        viewerPendingIceRef.current = [];
+        for (const candidate of buffered) {
+          if (viewerPcRef.current !== pc) return;
+          await pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => undefined);
+        }
         const answer = await pc.createAnswer();
         if (viewerPcRef.current !== pc) return;
         await pc.setLocalDescription(answer);
@@ -646,16 +683,21 @@ export function useWebRTCStream(
     const onIceCandidate = (payload: IcePayload) => {
       const fromId = typeof payload?.fromSocketId === "string" ? payload.fromSocketId : null;
       if (!fromId || !isIceInit(payload?.candidate)) return;
-      const pc = isDisplayHostRef.current
-        ? hostPeersRef.current.get(fromId) ?? null
-        : viewerHostIdRef.current === fromId
-          ? viewerPcRef.current
-          : null;
-      if (!pc || !pc.remoteDescription) {
-        queueIceCandidate(fromId, payload.candidate, iceQueuesRef.current);
+      if (isDisplayHostRef.current) {
+        const hostPc = hostPeersRef.current.get(fromId);
+        if (!hostPc || !hostPc.remoteDescription) {
+          queueIceCandidate(fromId, payload.candidate, iceQueuesRef.current);
+          return;
+        }
+        void hostPc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => undefined);
         return;
       }
-      void pc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => undefined);
+      const viewerPc = viewerPcRef.current;
+      if (viewerPc?.remoteDescription) {
+        void viewerPc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => undefined);
+        return;
+      }
+      viewerPendingIceRef.current.push(payload.candidate);
     };
 
     const requestState = () => {
@@ -675,6 +717,7 @@ export function useWebRTCStream(
     if (socket.connected) requestState();
 
     return () => {
+      clearViewerRetryTimer();
       socket.off("webrtc:stream-state", onStreamState);
       socket.off("webrtc:viewer-ready", onViewerReady);
       socket.off("webrtc:viewer-left", onViewerLeft);
@@ -693,7 +736,32 @@ export function useWebRTCStream(
       }
       resetLocalState(true);
     };
-  }, [closeAllPeers, resetLocalState, roomId, setOffscreenHostFlag, socket]);
+  }, [clearViewerRetryTimer, closeAllPeers, resetLocalState, roomId, setOffscreenHostFlag, socket]);
+
+  useEffect(() => {
+    if (!isLive || isDisplayHost || stream || !roomId) return;
+
+    if (socket.connected && viewerPcRef.current?.connectionState !== "connected") {
+      socket.emit("webrtc:viewer-ready", { roomId });
+    }
+
+    let retries = 0;
+    const timer = window.setInterval(() => {
+      if (retries >= 5) {
+        window.clearInterval(timer);
+        return;
+      }
+      if (!socket.connected || viewerPcRef.current?.connectionState === "connected") return;
+      retries += 1;
+      viewerPcRef.current?.close();
+      viewerPcRef.current = null;
+      viewerHostIdRef.current = null;
+      viewerPendingIceRef.current = [];
+      socket.emit("webrtc:viewer-ready", { roomId });
+    }, 3000);
+
+    return () => window.clearInterval(timer);
+  }, [isLive, isDisplayHost, stream, roomId, socket]);
 
   return {
     stream,
