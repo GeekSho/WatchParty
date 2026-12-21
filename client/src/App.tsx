@@ -219,9 +219,11 @@ export default function App() {
     isStarting,
     isLocalHost,
     captureMode,
+    fps,
     error: streamError,
     startStream,
     startTabCaptureStream,
+    setFps,
     stopStream,
   } = useWebRTCStream(socket, activeRoomId);
 
@@ -248,6 +250,7 @@ export default function App() {
   } = useRemoteControl({
     socket,
     roomId: activeRoomId,
+    stream,
     isLive,
     isLocalHost,
     captureMode,
@@ -496,11 +499,13 @@ export default function App() {
         canManageRoom={isRoomOwner}
         isLocalHost={isLocalHost}
         captureMode={captureMode}
+        fps={fps}
         controlState={controlState}
         isController={isController}
         hostSelfControl={hostSelfControl}
         isPendingSelf={isPendingSelf}
         hasPendingRequest={hasPendingRequest}
+        onSetFps={(next) => void setFps(next)}
         onRequestControl={requestControl}
         onRespondControl={respondControl}
         onRevokeControl={revokeControl}

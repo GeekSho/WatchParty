@@ -21,13 +21,18 @@ const IDLE_SESSION: ExtensionSessionState = {
   debuggerAttached: false,
 };
 
+let sessionCache: ExtensionSessionState | null = null;
+
 async function getSession(): Promise<ExtensionSessionState> {
+  if (sessionCache) return sessionCache;
   const stored = await chrome.storage.session.get(SESSION_KEY);
   const value = stored[SESSION_KEY] as ExtensionSessionState | undefined;
-  return value ? { ...IDLE_SESSION, ...value } : { ...IDLE_SESSION };
+  sessionCache = value ? { ...IDLE_SESSION, ...value } : { ...IDLE_SESSION };
+  return sessionCache;
 }
 
 async function setSession(next: ExtensionSessionState): Promise<ExtensionSessionState> {
+  sessionCache = next;
   await chrome.storage.session.set({ [SESSION_KEY]: next });
   return next;
 }
@@ -87,12 +92,12 @@ async function handleStartCapture(
   return { ok: true, type: "START_TAB_CAPTURE", state };
 }
 
-async function handleAttachControl(): Promise<BridgeResponse> {
+async function handleAttachControl(streamAspect?: number): Promise<BridgeResponse> {
   const session = await getSession();
   if (!session.active || session.targetTabId === null) {
     return { ok: false, error: "No active shared tab." };
   }
-  await attachTab(session.targetTabId);
+  await attachTab(session.targetTabId, streamAspect);
   const state = await setSession({ ...session, debuggerAttached: true });
   return { ok: true, type: "ATTACH_CONTROL", state };
 }
@@ -123,7 +128,7 @@ async function routeMessage(msg: BridgeRequest): Promise<BridgeResponse> {
     return handleStartCapture(msg.targetTabId, msg.targetTitle ?? null);
   }
   if (msg.type === "ATTACH_CONTROL") {
-    return handleAttachControl();
+    return handleAttachControl(msg.streamAspect);
   }
   if (msg.type === "DETACH_CONTROL") {
     return handleDetachControl();

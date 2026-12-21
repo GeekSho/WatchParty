@@ -18,8 +18,40 @@ interface TargetAttachedParams {
 
 const CDP_VERSION = "1.3";
 const VIEWPORT_TTL_MS = 2000;
+const CURSOR_THROTTLE_MS = 33;
 const CURSOR_ID = "__flero_cdp_cursor";
 const CURSOR_PATH = "M0 0 L0 16 L4.5 12.2 L7.6 18.5 L10 17.3 L6.9 11 L13 11 Z";
+const CURSOR_INSTALL_EXPR = `(() => {
+  if (window.__fleroCur) return;
+  const ns = "http://www.w3.org/2000/svg";
+  const id = ${JSON.stringify(CURSOR_ID)};
+  window.__fleroCur = (x, y, p) => {
+    const root = document.fullscreenElement || document.documentElement;
+    if (!root) return;
+    let el = document.getElementById(id);
+    if (!el) {
+      el = document.createElement("div");
+      el.id = id;
+      el.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;will-change:transform;transform-origin:0 0;";
+      const svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("width", "20");
+      svg.setAttribute("height", "20");
+      svg.setAttribute("viewBox", "0 0 20 20");
+      svg.setAttribute("fill", "none");
+      svg.style.display = "block";
+      const path = document.createElementNS(ns, "path");
+      path.setAttribute("d", ${JSON.stringify(CURSOR_PATH)});
+      path.setAttribute("fill", "#F2F1EC");
+      path.setAttribute("stroke", "#0A0A0B");
+      path.setAttribute("stroke-width", "1.4");
+      path.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(path);
+      el.appendChild(svg);
+    }
+    if (el.parentNode !== root) root.appendChild(el);
+    el.style.transform = "translate3d(" + x + "px," + y + "px,0)" + (p ? " scale(0.9)" : "");
+  };
+})()`;
 const BLOCKED_PRIMARY_KEYS = new Set(["w", "l", "t", "n", "q", "r"]);
 const BLOCKED_DEVTOOLS_KEYS = new Set(["i", "j", "c"]);
 const RESTRICTED_PREFIXES = ["chrome://", "chrome-extension://"];
@@ -40,6 +72,11 @@ const MODIFIER_META: Record<ModifierKey, { code: string; keyCode: number }> = {
 let attachedTabId: number | null = null;
 let viewport: Viewport | null = null;
 let lastViewportAt = 0;
+let streamAspect = 16 / 9;
+let cursorReadyTabId: number | null = null;
+let lastCursorAt = 0;
+let moveInFlight = false;
+let pendingMove: { x: number; y: number } | null = null;
 const heldModifiers = new Set<ModifierKey>();
 let onEventRegistered = false;
 
@@ -50,6 +87,38 @@ function isModifierKey(key: string): key is ModifierKey {
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.min(1, Math.max(0, value));
+}
+
+function mapToViewport(nx: number, ny: number, vp: Viewport, sAspect: number): { x: number; y: number } {
+  const tabAspect = vp.width / vp.height;
+  let rx = clamp01(nx);
+  let ry = clamp01(ny);
+
+  if (tabAspect > sAspect + 0.002) {
+    const activeH = sAspect / tabAspect;
+    const padY = (1 - activeH) / 2;
+    ry = clamp01((ny - padY) / activeH);
+  } else if (tabAspect < sAspect - 0.002) {
+    const activeW = tabAspect / sAspect;
+    const padX = (1 - activeW) / 2;
+    rx = clamp01((nx - padX) / activeW);
+  }
+
+  return {
+    x: Math.round(rx * vp.width),
+    y: Math.round(ry * vp.height),
+  };
+}
+
+function resetSessionRefs(): void {
+  attachedTabId = null;
+  viewport = null;
+  lastViewportAt = 0;
+  cursorReadyTabId = null;
+  lastCursorAt = 0;
+  moveInFlight = false;
+  pendingMove = null;
+  heldModifiers.clear();
 }
 
 function computeModifiersMask(input: KeyInputEvent): number {
@@ -72,11 +141,17 @@ function isBlockedShortcut(input: KeyInputEvent): boolean {
   return false;
 }
 
-function handleTargetAttached(
-  _source: chrome.debugger.Debuggee,
+function handleDebuggerEvent(
+  source: chrome.debugger.Debuggee,
   method: string,
   params?: object,
 ): void {
+  if (method === "Page.frameResized") {
+    if (source.tabId !== undefined && source.tabId === attachedTabId) {
+      void refreshViewport(source.tabId).catch(() => {});
+    }
+    return;
+  }
   if (method !== "Target.attachedToTarget") return;
   const url = (params as TargetAttachedParams | undefined)?.targetInfo?.url ?? "";
   if (RESTRICTED_PREFIXES.some((prefix) => url.startsWith(prefix))) return;
@@ -84,7 +159,7 @@ function handleTargetAttached(
 
 function ensureEventListener(): void {
   if (onEventRegistered) return;
-  chrome.debugger.onEvent.addListener(handleTargetAttached);
+  chrome.debugger.onEvent.addListener(handleDebuggerEvent);
   onEventRegistered = true;
 }
 
@@ -96,42 +171,29 @@ async function sendCommand<T = void>(
   return (await chrome.debugger.sendCommand({ tabId }, method, params)) as T;
 }
 
-function updateInTabCursor(tabId: number, x: number, y: number, pressed?: boolean): void {
-  const scale = pressed ? " scale(0.9)" : "";
-  const expression = `(() => {
-    const root = document.fullscreenElement || document.documentElement;
-    if (!root) return;
-    let el = document.getElementById(${JSON.stringify(CURSOR_ID)});
-    if (!el) {
-      el = document.createElement("div");
-      el.id = ${JSON.stringify(CURSOR_ID)};
-      el.style.cssText = "position:fixed;left:0;top:0;z-index:2147483647;pointer-events:none;margin:0;padding:0;will-change:transform;transform-origin:0 0;";
-      const ns = "http://www.w3.org/2000/svg";
-      const svg = document.createElementNS(ns, "svg");
-      svg.setAttribute("width", "20");
-      svg.setAttribute("height", "20");
-      svg.setAttribute("viewBox", "0 0 20 20");
-      svg.setAttribute("fill", "none");
-      svg.style.display = "block";
-      const path = document.createElementNS(ns, "path");
-      path.setAttribute("d", ${JSON.stringify(CURSOR_PATH)});
-      path.setAttribute("fill", "#F2F1EC");
-      path.setAttribute("stroke", "#0A0A0B");
-      path.setAttribute("stroke-width", "1.4");
-      path.setAttribute("stroke-linejoin", "round");
-      svg.appendChild(path);
-      el.appendChild(svg);
-    }
-    if (el.parentNode !== root) root.appendChild(el);
-    el.style.transform = "translate3d(${x}px,${y}px,0)${scale}";
-  })()`;
-  sendCommand(tabId, "Runtime.evaluate", { expression, silent: true }).catch(() => {});
+function updateInTabCursor(
+  tabId: number,
+  x: number,
+  y: number,
+  pressed?: boolean,
+  force = false,
+): void {
+  const now = Date.now();
+  const needsInstall = cursorReadyTabId !== tabId;
+  if (!force && !needsInstall && now - lastCursorAt < CURSOR_THROTTLE_MS) return;
+
+  lastCursorAt = now;
+  const callExpr = `window.__fleroCur?.(${x},${y},${pressed ? 1 : 0})`;
+  const expression = needsInstall ? `${CURSOR_INSTALL_EXPR};${callExpr}` : callExpr;
+  cursorReadyTabId = tabId;
+  void sendCommand(tabId, "Runtime.evaluate", { expression, silent: true }).catch(() => {});
 }
 
 async function removeInTabCursor(tabId: number): Promise<void> {
+  cursorReadyTabId = null;
   try {
     await sendCommand(tabId, "Runtime.evaluate", {
-      expression: `document.getElementById(${JSON.stringify(CURSOR_ID)})?.remove()`,
+      expression: `document.getElementById(${JSON.stringify(CURSOR_ID)})?.remove();delete window.__fleroCur`,
       silent: true,
     });
   } catch {
@@ -141,10 +203,7 @@ async function removeInTabCursor(tabId: number): Promise<void> {
 
 export function syncDetached(tabId: number): void {
   if (attachedTabId !== tabId) return;
-  attachedTabId = null;
-  viewport = null;
-  lastViewportAt = 0;
-  heldModifiers.clear();
+  resetSessionRefs();
 }
 
 async function readInnerViewport(tabId: number): Promise<Viewport | null> {
@@ -235,13 +294,26 @@ export async function detachTab(tabId?: number): Promise<void> {
   }
 }
 
-export async function attachTab(tabId: number): Promise<void> {
+export async function attachTab(tabId: number, nextStreamAspect?: number): Promise<void> {
   if (attachedTabId !== null) await detachTab(attachedTabId);
+  if (
+    typeof nextStreamAspect === "number" &&
+    Number.isFinite(nextStreamAspect) &&
+    nextStreamAspect > 0
+  ) {
+    streamAspect = nextStreamAspect;
+  }
 
   ensureEventListener();
   try {
     await chrome.debugger.attach({ tabId }, CDP_VERSION);
     attachedTabId = tabId;
+
+    try {
+      await sendCommand(tabId, "Page.enable");
+    } catch {
+      // Keep attached even if Page domain cannot be enabled.
+    }
 
     try {
       await sendCommand(tabId, "Target.setAutoAttach", {
@@ -256,11 +328,26 @@ export async function attachTab(tabId: number): Promise<void> {
 
     await refreshViewport(tabId);
   } catch (err) {
-    attachedTabId = null;
-    viewport = null;
-    lastViewportAt = 0;
-    heldModifiers.clear();
+    resetSessionRefs();
     throw err;
+  }
+}
+
+async function flushMoveQueue(tabId: number): Promise<void> {
+  if (moveInFlight) return;
+  moveInFlight = true;
+  try {
+    while (pendingMove && attachedTabId === tabId) {
+      const next = pendingMove;
+      pendingMove = null;
+      await sendCommand(tabId, "Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: next.x,
+        y: next.y,
+      });
+    }
+  } finally {
+    moveInFlight = false;
   }
 }
 
@@ -272,14 +359,18 @@ async function dispatchMouse(tabId: number, input: MouseInputEvent): Promise<voi
     lastViewportAt = Date.now();
     void refreshViewport(tabId).catch(() => {});
   }
-  const x = Math.round(clamp01(input.nx) * vp.width);
-  const y = Math.round(clamp01(input.ny) * vp.height);
-  updateInTabCursor(tabId, x, y, input.kind === "down");
+  const { x, y } = mapToViewport(input.nx, input.ny, vp, streamAspect);
 
   if (input.kind === "move") {
-    await sendCommand(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    pendingMove = { x, y };
+    updateInTabCursor(tabId, x, y, false, false);
+    if (!moveInFlight) await flushMoveQueue(tabId);
     return;
   }
+
+  pendingMove = null;
+  const isClickEdge = input.kind === "down" || input.kind === "up";
+  updateInTabCursor(tabId, x, y, input.kind === "down", isClickEdge);
 
   if (input.kind === "wheel") {
     await sendCommand(tabId, "Input.dispatchMouseEvent", {

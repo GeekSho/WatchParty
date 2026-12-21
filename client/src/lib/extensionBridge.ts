@@ -47,7 +47,7 @@ export interface ExtensionSessionState {
 export type BridgeRequest =
   | { type: "PING" }
   | { type: "START_TAB_CAPTURE"; targetTabId: number; targetTitle?: string | null }
-  | { type: "ATTACH_CONTROL"; targetTabId?: number }
+  | { type: "ATTACH_CONTROL"; targetTabId?: number; streamAspect?: number }
   | { type: "DETACH_CONTROL" }
   | { type: "DISPATCH_INPUT"; input: RemoteInputEvent }
   | { type: "GET_STATE" }
@@ -142,9 +142,15 @@ export async function getExtensionState(): Promise<ExtensionSessionState | null>
   }
 }
 
-export async function attachExtensionControl(): Promise<{ ok: boolean; error?: string }> {
+export async function attachExtensionControl(
+  streamAspect?: number,
+): Promise<{ ok: boolean; error?: string }> {
   try {
-    const res = await sendExtensionRequest({ type: "ATTACH_CONTROL" });
+    const payload: BridgeRequest =
+      typeof streamAspect === "number" && Number.isFinite(streamAspect) && streamAspect > 0
+        ? { type: "ATTACH_CONTROL", streamAspect }
+        : { type: "ATTACH_CONTROL" };
+    const res = await sendExtensionRequest(payload);
     if (res.ok && res.type === "ATTACH_CONTROL" && res.state.debuggerAttached) {
       return { ok: true };
     }

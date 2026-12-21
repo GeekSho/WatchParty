@@ -54,16 +54,39 @@ interface TabCaptureConstraints {
   video: { mandatory: TabCaptureTrackMandatory };
 }
 
+interface LowLatencyReceiver {
+  jitterBufferTarget?: number | null;
+  playoutDelayHint?: number;
+}
+
 export interface UseWebRTCStreamResult {
   stream: MediaStream | null;
   isLive: boolean;
   isStarting: boolean;
   isLocalHost: boolean;
   captureMode: CaptureMode;
+  fps: 30 | 60;
   error: string | null;
   startStream: () => Promise<void>;
   startTabCaptureStream: (streamId: string) => Promise<void>;
+  setFps: (nextFps: 30 | 60) => Promise<void>;
   stopStream: () => void;
+}
+
+async function applyVideoSenderParams(pc: RTCPeerConnection, targetFps: 30 | 60): Promise<void> {
+  const videoSender = pc.getSenders().find((s) => s.track?.kind === "video");
+  if (!videoSender) return;
+  const params = videoSender.getParameters();
+  if (!params.encodings?.length) params.encodings = [{}];
+  params.encodings[0].maxBitrate = targetFps === 60 ? 8_000_000 : 5_000_000;
+  params.encodings[0].maxFramerate = targetFps;
+  params.encodings[0].scaleResolutionDownBy = 1;
+  params.degradationPreference = "maintain-resolution";
+  try {
+    await videoSender.setParameters(params);
+  } catch (err) {
+    console.warn("[webrtc] setParameters failed:", err);
+  }
 }
 
 async function flushIceQueue(
@@ -115,12 +138,14 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
   const [isStarting, setIsStarting] = useState(false);
   const [isLocalHost, setIsLocalHost] = useState(false);
   const [captureMode, setCaptureMode] = useState<CaptureMode>(null);
+  const [fps, setFpsState] = useState<30 | 60>(30);
   const [error, setError] = useState<string | null>(null);
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const isLocalHostRef = useRef(false);
   const isStartingRef = useRef(false);
+  const fpsRef = useRef<30 | 60>(30);
   const roomIdRef = useRef<string | null>(roomId);
   const hostPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const statsTimersRef = useRef<Map<string, number>>(new Map());
@@ -161,11 +186,13 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       if (emitStop && wasHost && socket.connected) {
         socket.emit("webrtc:stop-stream", { roomId: roomIdRef.current });
       }
+      fpsRef.current = 30;
       setStream(null);
       setIsLocalHost(false);
       setIsLive(false);
       setIsStarting(false);
       setCaptureMode(null);
+      setFpsState(30);
     },
     [closeAllPeers, closeAudioContext, socket],
   );
@@ -183,20 +210,33 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     (media: MediaStream, activeRoom: string, mode: Exclude<CaptureMode, null>) => {
       const videoTrack = media.getVideoTracks()[0];
       if (videoTrack) {
-        videoTrack.contentHint = "detail";
+        videoTrack.contentHint = "motion";
         videoTrack.addEventListener("ended", stopRef.current);
       }
       closeAllPeers();
       localStreamRef.current = media;
       isLocalHostRef.current = true;
+      fpsRef.current = 30;
       setStream(media);
       setIsLocalHost(true);
       setIsLive(true);
       setCaptureMode(mode);
+      setFpsState(30);
       socket.emit("webrtc:start-stream", { roomId: activeRoom });
     },
     [closeAllPeers, socket],
   );
+
+  const setFps = useCallback(async (nextFps: 30 | 60) => {
+    const videoTrack = localStreamRef.current?.getVideoTracks()[0];
+    if (!isLocalHostRef.current || !videoTrack) return;
+    fpsRef.current = nextFps;
+    setFpsState(nextFps);
+    await videoTrack.applyConstraints({ frameRate: { ideal: nextFps, max: nextFps } }).catch(() => {});
+    await Promise.all(
+      Array.from(hostPeersRef.current.values(), (pc) => applyVideoSenderParams(pc, nextFps)),
+    );
+  }, []);
 
   const startStream = useCallback(async () => {
     const activeRoom = roomIdRef.current;
@@ -215,7 +255,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
         video: {
           width: { ideal: 1920, max: 1920 },
           height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
+          frameRate: { ideal: 30, max: 60 },
         },
         audio: {
           echoCancellation: false,
@@ -273,7 +313,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
               chromeMediaSourceId: streamId,
               maxWidth: 1920,
               maxHeight: 1080,
-              maxFrameRate: 30,
+              maxFrameRate: 60,
             },
           },
         };
@@ -284,6 +324,11 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
         if (roomIdRef.current !== activeRoom) {
           stopMediaTracks(media, stopRef.current);
           return;
+        }
+
+        const videoTrack = media.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.applyConstraints({ frameRate: { ideal: 30, max: 30 } }).catch(() => {});
         }
 
         const audioTrack = media.getAudioTracks()[0];
@@ -373,20 +418,7 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
 
       for (const track of media.getTracks()) pc.addTrack(track, media);
 
-      const videoSender = pc.getSenders().find((s) => s.track?.kind === "video");
-      if (videoSender) {
-        const params = videoSender.getParameters();
-        if (!params.encodings?.length) params.encodings = [{}];
-        params.encodings[0].maxBitrate = 5_000_000;
-        params.encodings[0].maxFramerate = 30;
-        params.encodings[0].scaleResolutionDownBy = 1;
-        params.degradationPreference = "maintain-resolution";
-        try {
-          await videoSender.setParameters(params);
-        } catch (err) {
-          console.warn("[webrtc] setParameters failed:", err);
-        }
-      }
+      await applyVideoSenderParams(pc, fpsRef.current);
 
       try {
         const offer = await pc.createOffer();
@@ -495,6 +527,13 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
       viewerHostIdRef.current = fromId;
 
       pc.ontrack = (e) => {
+        const receiver = e.receiver as LowLatencyReceiver;
+        try {
+          receiver.jitterBufferTarget = 0;
+          receiver.playoutDelayHint = 0;
+        } catch {
+          // Ignore unsupported low-latency receiver hints on this browser
+        }
         const incoming = e.streams[0];
         if (incoming) {
           setError(null);
@@ -609,9 +648,11 @@ export function useWebRTCStream(socket: Socket, roomId: string | null): UseWebRT
     isStarting,
     isLocalHost,
     captureMode,
+    fps,
     error,
     startStream,
     startTabCaptureStream,
+    setFps,
     stopStream,
   };
 }

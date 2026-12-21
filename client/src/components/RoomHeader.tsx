@@ -9,11 +9,13 @@ interface RoomHeaderProps {
   canManageRoom: boolean;
   isLocalHost: boolean;
   captureMode: "display" | "tab" | null;
+  fps: 30 | 60;
   controlState: PublicControlState;
   isController: boolean;
   hostSelfControl: boolean;
   isPendingSelf: boolean;
   hasPendingRequest: boolean;
+  onSetFps: (nextFps: 30 | 60) => void;
   onRequestControl: () => void;
   onRespondControl: (accept: boolean) => void;
   onRevokeControl: () => void;
@@ -149,11 +151,13 @@ export function RoomHeader({
   canManageRoom,
   isLocalHost,
   captureMode,
+  fps,
   controlState,
   isController,
   hostSelfControl,
   isPendingSelf,
   hasPendingRequest,
+  onSetFps,
   onRequestControl,
   onRespondControl,
   onRevokeControl,
@@ -238,6 +242,25 @@ export function RoomHeader({
 
           {menuOpen && (
             <div className="absolute top-full right-0 z-40 mt-2 w-48 space-y-2 rounded-xl border border-border-hairline bg-bg-surface p-2 shadow-2xl text-xs flero-form-in">
+              {isLocalHost && isLive && (
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-border-hairline bg-[#0A0A0B] p-1">
+                  {([30, 60] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => onSetFps(value)}
+                      className={`rounded-md border px-2 py-1.5 text-[11px] font-mono font-medium transition-colors cursor-pointer ${
+                        fps === value
+                          ? "border-[#FF4F1F] bg-[#FF4F1F] text-[#0A0A0B]"
+                          : "border-transparent bg-[#111110] text-text-secondary hover:text-text-primary"
+                      }`}
+                    >
+                      {value} FPS
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {canManageRoom && (
                 <button
                   type="button"

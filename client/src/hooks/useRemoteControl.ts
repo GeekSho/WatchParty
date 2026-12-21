@@ -21,6 +21,7 @@ export interface PublicControlState {
 export interface UseRemoteControlParams {
   socket: Socket;
   roomId: string | null;
+  stream: MediaStream | null;
   isLive: boolean;
   isLocalHost: boolean;
   captureMode: "display" | "tab" | null;
@@ -71,6 +72,22 @@ function extractStreamId(payload: unknown): string | null {
   return typeof streamId === "string" && streamId ? streamId : null;
 }
 
+const MOVE_THROTTLE_MS = 33;
+
+function getStreamAspect(media: MediaStream | null): number {
+  const settings = media?.getVideoTracks()[0]?.getSettings();
+  if (
+    settings &&
+    typeof settings.width === "number" &&
+    typeof settings.height === "number" &&
+    settings.width > 0 &&
+    settings.height > 0
+  ) {
+    return settings.width / settings.height;
+  }
+  return 16 / 9;
+}
+
 function isRemoteInput(value: unknown): value is RemoteInputEvent {
   return typeof value === "object" && value !== null && "kind" in value;
 }
@@ -78,6 +95,7 @@ function isRemoteInput(value: unknown): value is RemoteInputEvent {
 export function useRemoteControl({
   socket,
   roomId,
+  stream,
   isLive,
   isLocalHost,
   captureMode,
@@ -93,12 +111,14 @@ export function useRemoteControl({
   const [hostSelfControl, setHostSelfControl] = useState(false);
 
   const pendingMoveRef = useRef<RemoteInputEvent | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const moveTimerRef = useRef<number | null>(null);
+  const lastMoveAtRef = useRef(0);
   const wasHostReadyRef = useRef(false);
   const lastControllerRef = useRef<string | null>(null);
   const hostAttachInFlightRef = useRef(false);
   const latestRef = useRef({
     roomId,
+    stream,
     isLocalHost,
     captureMode,
     hostSelfControl,
@@ -109,6 +129,7 @@ export function useRemoteControl({
 
   latestRef.current = {
     roomId,
+    stream,
     isLocalHost,
     captureMode,
     hostSelfControl,
@@ -118,9 +139,9 @@ export function useRemoteControl({
   };
 
   const cancelPendingMove = useCallback(() => {
-    if (rafRef.current !== null) {
-      window.cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (moveTimerRef.current !== null) {
+      window.clearTimeout(moveTimerRef.current);
+      moveTimerRef.current = null;
     }
     pendingMoveRef.current = null;
   }, []);
@@ -241,7 +262,7 @@ export function useRemoteControl({
 
     setHostSelfControl(false);
     let cancelled = false;
-    void attachExtensionControl().then((res) => {
+    void attachExtensionControl(getStreamAspect(latestRef.current.stream)).then((res) => {
       if (cancelled || res.ok) return;
       socket.emit("control:revoke", { roomId });
       setControlError(res.error ?? "Could not attach debugger to this tab.");
@@ -300,7 +321,7 @@ export function useRemoteControl({
 
       hostAttachInFlightRef.current = true;
       try {
-        const res = await attachExtensionControl();
+        const res = await attachExtensionControl(getStreamAspect(latestRef.current.stream));
         if (!res.ok) {
           setControlError(res.error ?? "Could not attach debugger.");
           return false;
@@ -341,28 +362,38 @@ export function useRemoteControl({
         }
       };
 
+      const emitMove = (move: RemoteInputEvent) => {
+        const cur = latestRef.current;
+        const stillSelf = cur.isLocalHost && cur.hostSelfControl && cur.captureMode === "tab";
+        const stillViewer = Boolean(socket.id && cur.controllerSocketId === socket.id);
+        lastMoveAtRef.current = Date.now();
+        if (stillSelf) dispatchExtensionInput(move);
+        else if (stillViewer) {
+          socket.volatile.emit("control:input", { roomId: cur.roomId, input: move });
+        }
+      };
+
       if (input.kind === "move") {
         pendingMoveRef.current = input;
-        if (rafRef.current !== null) return;
-        rafRef.current = window.requestAnimationFrame(() => {
-          rafRef.current = null;
+        if (moveTimerRef.current !== null) return;
+        const wait = MOVE_THROTTLE_MS - (Date.now() - lastMoveAtRef.current);
+        if (wait <= 0) {
+          pendingMoveRef.current = null;
+          emitMove(input);
+          return;
+        }
+        moveTimerRef.current = window.setTimeout(() => {
+          moveTimerRef.current = null;
           const move = pendingMoveRef.current;
           pendingMoveRef.current = null;
-          if (!move) return;
-          const cur = latestRef.current;
-          const stillSelf = cur.isLocalHost && cur.hostSelfControl && cur.captureMode === "tab";
-          const stillViewer = Boolean(socket.id && cur.controllerSocketId === socket.id);
-          if (stillSelf) dispatchExtensionInput(move);
-          else if (stillViewer) {
-            socket.volatile.emit("control:input", { roomId: cur.roomId, input: move });
-          }
-        });
+          if (move) emitMove(move);
+        }, wait);
         return;
       }
 
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
+      if (moveTimerRef.current !== null) {
+        window.clearTimeout(moveTimerRef.current);
+        moveTimerRef.current = null;
       }
       const stashed = pendingMoveRef.current;
       pendingMoveRef.current = null;

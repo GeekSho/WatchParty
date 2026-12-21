@@ -47,7 +47,7 @@ export interface ExtensionSessionState {
 export type BridgeRequest =
   | { type: "PING" }
   | { type: "START_TAB_CAPTURE"; targetTabId: number; targetTitle?: string | null }
-  | { type: "ATTACH_CONTROL"; targetTabId?: number }
+  | { type: "ATTACH_CONTROL"; targetTabId?: number; streamAspect?: number }
   | { type: "DETACH_CONTROL" }
   | { type: "DISPATCH_INPUT"; input: RemoteInputEvent }
   | { type: "GET_STATE" }
