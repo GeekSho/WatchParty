@@ -7,9 +7,26 @@ import type {
 } from "./types.js";
 
 const IDLE_TIMEOUT_MS = 300_000;
-const ICE_SERVERS: RTCIceServer[] = [
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
 ];
+let activeIceServers: RTCIceServer[] = DEFAULT_ICE_SERVERS;
+
+async function fetchIceServers(serverUrl: string, accessToken: string): Promise<RTCIceServer[]> {
+  try {
+    const res = await fetch(`${serverUrl.replace(/\/+$/, "")}/api/ice-servers`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return DEFAULT_ICE_SERVERS;
+    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+    return Array.isArray(data.iceServers) && data.iceServers.length > 0
+      ? data.iceServers
+      : DEFAULT_ICE_SERVERS;
+  } catch {
+    return DEFAULT_ICE_SERVERS;
+  }
+}
 
 interface ControlStatePayload {
   controllerSocketId?: string | null;
@@ -129,6 +146,7 @@ function teardown(emitStop: boolean): void {
     currentSocket.removeAllListeners();
     currentSocket.disconnect();
   }
+  activeIceServers = DEFAULT_ICE_SERVERS;
 }
 
 function endAndNotify(reason: string): void {
@@ -156,7 +174,7 @@ async function createPeerOffer(viewerSocketId: string): Promise<void> {
   if (!stream || !socket) return;
   closePeer(viewerSocketId);
 
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+  const pc = new RTCPeerConnection({ iceServers: activeIceServers });
   peers.set(viewerSocketId, pc);
   syncIdleTimer();
 
@@ -289,7 +307,12 @@ async function handleStart(
   } as unknown as MediaStreamConstraints;
 
   try {
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
+    const [capturedStream, iceServers] = await Promise.all([
+      navigator.mediaDevices.getUserMedia(constraints),
+      fetchIceServers(msg.serverUrl, msg.accessToken),
+    ]);
+    stream = capturedStream;
+    activeIceServers = iceServers;
   } catch (err) {
     teardown(false);
     return {

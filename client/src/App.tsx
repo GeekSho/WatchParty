@@ -226,7 +226,7 @@ export default function App() {
     startTabCaptureStream,
     setFps,
     stopStream,
-  } = useWebRTCStream(socket, activeRoomId, session?.user.id ?? null);
+  } = useWebRTCStream(socket, activeRoomId, session?.user.id ?? null, session?.access_token ?? null, API_BASE);
 
   const viewerName = session
     ? profiles[session.user.id]?.username?.trim() || (session.user.email ?? "Viewer").split("@")[0]

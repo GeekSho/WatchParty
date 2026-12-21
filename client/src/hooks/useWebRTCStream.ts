@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Socket } from "socket.io-client";
 import { setExtensionStreamFps, stopExtensionSession } from "../lib/extensionBridge";
 
-const ICE_SERVERS: RTCIceServer[] = [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun1.l.google.com:19302" },
+const ICE_CACHE_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] },
 ];
 
 interface StreamStatePayload {
@@ -138,6 +138,8 @@ export function useWebRTCStream(
   socket: Socket,
   roomId: string | null,
   currentUserId: string | null,
+  accessToken: string | null,
+  serverUrl: string,
 ): UseWebRTCStreamResult {
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [isLive, setIsLive] = useState(false);
@@ -166,7 +168,29 @@ export function useWebRTCStream(
   const viewerRetryTimerRef = useRef<number | null>(null);
   const isLiveRef = useRef(false);
   const iceQueuesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const iceCacheRef = useRef<{ servers: RTCIceServer[]; expiresAt: number } | null>(null);
   const stopRef = useRef<() => void>(() => undefined);
+
+  const getIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
+    const cached = iceCacheRef.current;
+    if (cached && Date.now() < cached.expiresAt) return cached.servers;
+    if (!accessToken || !serverUrl) return DEFAULT_ICE_SERVERS;
+    try {
+      const res = await fetch(`${serverUrl.replace(/\/+$/, "")}/api/ice-servers`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!res.ok) return DEFAULT_ICE_SERVERS;
+      const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+      if (!Array.isArray(data.iceServers) || data.iceServers.length === 0) {
+        return DEFAULT_ICE_SERVERS;
+      }
+      iceCacheRef.current = { servers: data.iceServers, expiresAt: Date.now() + ICE_CACHE_TTL_MS };
+      return data.iceServers;
+    } catch {
+      return DEFAULT_ICE_SERVERS;
+    }
+  }, [accessToken, serverUrl]);
 
   useEffect(() => {
     isLiveRef.current = isLive;
@@ -429,7 +453,9 @@ export function useWebRTCStream(
       hostPeersRef.current.get(viewerSocketId)?.close();
       iceQueuesRef.current.delete(viewerSocketId);
 
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const iceServers = await getIceServers();
+      if (!isDisplayHostRef.current || !localStreamRef.current) return;
+      const pc = new RTCPeerConnection({ iceServers });
       hostPeersRef.current.set(viewerSocketId, pc);
 
       pc.onicecandidate = (e) => {
@@ -591,7 +617,9 @@ export function useWebRTCStream(
       clearViewerRetryTimer();
       viewerPcRef.current?.close();
       viewerPendingIceRef.current = [];
-      const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+      const iceServers = await getIceServers();
+      if (isDisplayHostRef.current) return;
+      const pc = new RTCPeerConnection({ iceServers });
       viewerPcRef.current = pc;
       viewerHostIdRef.current = fromId;
 
@@ -736,7 +764,7 @@ export function useWebRTCStream(
       }
       resetLocalState(true);
     };
-  }, [clearViewerRetryTimer, closeAllPeers, resetLocalState, roomId, setOffscreenHostFlag, socket]);
+  }, [clearViewerRetryTimer, closeAllPeers, getIceServers, resetLocalState, roomId, setOffscreenHostFlag, socket]);
 
   useEffect(() => {
     if (!isLive || isDisplayHost || stream || !roomId) return;
