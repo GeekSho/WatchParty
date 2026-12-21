@@ -24,20 +24,21 @@ const FS_STYLE_ID = "__flero_fs_style";
 const FS_STYLE_CSS = [
   'html[data-flero-fs-active="1"], html[data-flero-fs-active="1"] body { overflow: hidden !important; }',
   '[data-flero-fs="1"] { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; margin: 0 !important; padding: 0 !important; z-index: 2147483640 !important; background: #000 !important; }',
-  '[data-flero-fs="1"] video { width: 100% !important; height: 100% !important; min-width: 100% !important; min-height: 100% !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }',
-  '[data-flero-fs-vwrap="1"] { width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; overflow: visible !important; }',
+  '[data-flero-fs="1"] .html5-video-container, [data-flero-fs-vwrap="1"] { width: 100vw !important; height: 100vh !important; max-width: none !important; max-height: none !important; overflow: visible !important; }',
+  '[data-flero-fs="1"] video { width: 100vw !important; height: 100vh !important; min-width: 100vw !important; min-height: 100vh !important; left: 0 !important; top: 0 !important; object-fit: contain !important; }',
   '[data-flero-fs-ancestor="1"] { transform: none !important; filter: none !important; perspective: none !important; contain: none !important; overflow: visible !important; z-index: auto !important; }',
 ].join("\n");
 const FS_INSTALL_EXPR = `(() => {
-  if (window.__fleroFsInstalled) return;
-  window.__fleroFsInstalled = true;
   const styleId = ${JSON.stringify(FS_STYLE_ID)};
-  if (!document.getElementById(styleId)) {
-    const style = document.createElement("style");
+  let style = document.getElementById(styleId);
+  if (!style) {
+    style = document.createElement("style");
     style.id = styleId;
-    style.textContent = ${JSON.stringify(FS_STYLE_CSS)};
     (document.head || document.documentElement)?.appendChild(style);
   }
+  style.textContent = ${JSON.stringify(FS_STYLE_CSS)};
+  if (window.__fleroFsInstalled) return;
+  window.__fleroFsInstalled = true;
   const origReq = Element.prototype.requestFullscreen;
   const origExit = Document.prototype.exitFullscreen;
   const fsDesc = Object.getOwnPropertyDescriptor(Document.prototype, "fullscreenElement");
