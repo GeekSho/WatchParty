@@ -275,6 +275,40 @@
   }
 }
 
+@keyframes flero-msg-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes flero-typing-dot {
+  0%,
+  100% {
+    transform: translateY(0);
+    opacity: 0.35;
+  }
+  50% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+
+@keyframes flero-control-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .flero-form-in {
   animation: flero-form-in 360ms var(--ease-ui) both;
 }
@@ -353,6 +387,67 @@
   animation: flero-check-pop 240ms var(--ease-ui) both;
 }
 
+.flero-msg-in {
+  animation: flero-msg-in 180ms var(--ease-ui) both;
+}
+
+.flero-typing-dot {
+  animation: flero-typing-dot 1.1s ease-in-out infinite;
+}
+
+.flero-control-in {
+  animation: flero-control-in 240ms var(--ease-ui) both;
+}
+
+.flero-volume-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    var(--color-alabaster) 0%,
+    var(--color-alabaster) var(--volume-pct, 80%),
+    var(--color-border-hairline) var(--volume-pct, 80%),
+    var(--color-border-hairline) 100%
+  );
+}
+
+.flero-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--color-alabaster);
+  border: none;
+  transition: transform 150ms var(--ease-ui);
+}
+
+.flero-volume-slider:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.2);
+}
+
+.flero-volume-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--color-alabaster);
+  border: none;
+}
+
+.flero-volume-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-border-hairline);
+}
+
+.flero-volume-slider::-moz-range-progress {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-alabaster);
+}
+
 .flero-empty-stage {
   background-color: #0d0d10;
   background-image: radial-gradient(
@@ -417,6 +512,9 @@
   .flero-ambient-breathe,
   .flero-card-in,
   .flero-check-pop,
+  .flero-msg-in,
+  .flero-typing-dot,
+  .flero-control-in,
   .flero-btn-sheen::after {
     animation: none !important;
     transition: none !important;
