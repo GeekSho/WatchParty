@@ -23,15 +23,23 @@ export function ServerWakeBanner({ isConnected, isAuthenticated }: ServerWakeBan
 
   if (isConnected || !isAuthenticated || elapsedSec < 4) return null;
 
+  const remainingSec = Math.max(0, 50 - elapsedSec);
+
   return (
     <div
       role="status"
       aria-live="polite"
-      className="flex shrink-0 items-center justify-center gap-2 border-b border-border-hairline bg-[#111110] px-4 py-1.5 text-xs text-text-secondary"
+      className="flex shrink-0 items-center justify-center gap-2 border-b border-border-hairline bg-[#111110] px-4 py-1.5 font-sans text-xs text-text-secondary"
     >
       <span className="h-2 w-2 animate-pulse rounded-full bg-amber-400" aria-hidden="true" />
       <span>
-        Waking up server... ({elapsedSec}s) - free tier cold starts take up to 50s
+        {remainingSec > 0 ? (
+          <>
+            Waking up server... (<span className="tabular-nums">{remainingSec}s</span>)
+          </>
+        ) : (
+          "Waking up server... Almost ready"
+        )}
       </span>
     </div>
   );
