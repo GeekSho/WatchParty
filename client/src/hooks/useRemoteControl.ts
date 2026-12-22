@@ -44,6 +44,7 @@ export interface UseRemoteControlResult {
   controlState: PublicControlState;
   controlError: string | null;
   extensionInstalled: boolean;
+  extensionChecked: boolean;
   isController: boolean;
   hostSelfControl: boolean;
   canControlVideo: boolean;
@@ -109,6 +110,7 @@ export function useRemoteControl({
   );
   const [controlError, setControlError] = useState<string | null>(null);
   const [extensionInstalled, setExtensionInstalled] = useState(false);
+  const [extensionChecked, setExtensionChecked] = useState(false);
   const [hostSelfControl, setHostSelfControl] = useState(false);
 
   const pendingMoveRef = useRef<RemoteInputEvent | null>(null);
@@ -148,7 +150,9 @@ export function useRemoteControl({
   useEffect(() => {
     let cancelled = false;
     void pingExtension().then(({ installed }) => {
-      if (!cancelled) setExtensionInstalled(installed);
+      if (cancelled) return;
+      setExtensionInstalled(installed);
+      setExtensionChecked(true);
     });
     return () => {
       cancelled = true;
@@ -373,6 +377,7 @@ export function useRemoteControl({
     controlState,
     controlError,
     extensionInstalled,
+    extensionChecked,
     isController,
     hostSelfControl,
     canControlVideo,

@@ -218,12 +218,10 @@ export default function App() {
   const {
     stream,
     isLive,
-    isStarting,
     isLocalHost,
     captureMode,
     fps,
     error: streamError,
-    startStream,
     startTabCaptureStream,
     setFps,
     stopStream,
@@ -237,6 +235,7 @@ export default function App() {
     controlState,
     controlError,
     extensionInstalled,
+    extensionChecked,
     isController,
     hostSelfControl,
     canControlVideo,
@@ -536,18 +535,18 @@ export default function App() {
         <VideoStage
           stream={stream}
           isLive={isLive}
-          isStarting={isStarting}
           isLocalHost={isLocalHost}
+          isRoomOwner={isRoomOwner}
           isController={canControlVideo}
           canClickToControlHost={canClickToControlHost}
           onEnableHostControl={enableHostSelfControl}
           sendInput={sendInput}
           extensionInstalled={extensionInstalled}
+          extensionChecked={extensionChecked}
           captureMode={captureMode}
           virtualCursor={virtualCursor}
           showVirtualCursor={isController && !isLocalHost && mobileTab === "trackpad"}
           error={streamError ?? controlError}
-          startStream={() => void startStream()}
           stopStream={stopStream}
         />
 

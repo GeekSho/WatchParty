@@ -8,14 +8,15 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Maximize, Minimize, Volume1, Volume2, VolumeX, X } from "lucide-react";
+import { HostExtensionCard } from "./HostExtensionCard";
 import type { MouseButton, RemoteInputEvent } from "../lib/extensionBridge";
 import { canHostStream } from "../utils/device";
 
 interface VideoStageProps {
   stream: MediaStream | null;
   isLive: boolean;
-  isStarting: boolean;
   isLocalHost: boolean;
+  isRoomOwner: boolean;
   isController: boolean;
   canClickToControlHost: boolean;
   onEnableHostControl: (initialClick?: {
@@ -26,11 +27,11 @@ interface VideoStageProps {
   }) => Promise<boolean>;
   sendInput: (input: RemoteInputEvent) => void;
   extensionInstalled: boolean;
+  extensionChecked: boolean;
   captureMode: "display" | "tab" | null;
   virtualCursor?: { nx: number; ny: number };
   showVirtualCursor?: boolean;
   error?: string | null;
-  startStream: () => void;
   stopStream: () => void;
 }
 
@@ -93,17 +94,17 @@ function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
 export function VideoStage({
   stream,
   isLive,
-  isStarting,
   isLocalHost,
+  isRoomOwner,
   isController,
   canClickToControlHost,
   onEnableHostControl,
   sendInput,
   extensionInstalled,
+  extensionChecked,
   virtualCursor,
   showVirtualCursor = false,
   error,
-  startStream,
   stopStream,
 }: VideoStageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -244,19 +245,24 @@ export function VideoStage({
     else void el.requestFullscreen();
   };
 
-  const overlayTitle = error
-    ? isLive
-      ? "Unable to join stream"
-      : "Stream offline"
-    : isLive
-      ? "Connecting to stream..."
-      : "Stream offline";
+  const showExtensionSetup =
+    !isLive && isRoomOwner && hostSupported && extensionChecked && !extensionInstalled;
 
-  const overlayCopy = error
-    ? error
-    : isLive
-      ? "Establishing peer-to-peer connection with the host."
-      : "Start sharing your screen when you're ready to watch together.";
+  const overlayTitle = (() => {
+    if (error && isLive) return "Unable to join stream";
+    if (isLive) return "Connecting to stream...";
+    return "Stream offline";
+  })();
+
+  const overlayCopy = (() => {
+    if (error) return error;
+    if (isLive) return "Establishing peer-to-peer connection with the host.";
+    if (isRoomOwner && hostSupported && extensionChecked && extensionInstalled) {
+      return 'Open your target tab and click "Share This Tab to Flero" in the Flero Host extension.';
+    }
+    if (isRoomOwner && hostSupported && !extensionChecked) return "";
+    return "Waiting for the host to start streaming.";
+  })();
 
   return (
     <section className="shrink-0 lg:flex-1 min-h-0 p-3 sm:p-4 lg:p-5 flex flex-col">
@@ -329,39 +335,32 @@ export function VideoStage({
           )}
 
           {!isStreamLive && (
-            <div className="absolute inset-0 bg-black flex flex-col items-center justify-center px-6 text-center flero-form-in">
-              <p className="text-xl font-semibold tracking-[-0.02em] text-text-primary">
-                {overlayTitle}
-              </p>
-              <p
-                className={`text-sm mt-1.5 max-w-sm ${
-                  error ? "text-live" : "text-text-secondary"
-                }`}
-              >
-                {overlayCopy}
-              </p>
-              {!isLive && (
-                hostSupported ? (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isStarting}
-                      onClick={startStream}
-                      className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
-                    >
-                      {isStarting ? "Starting..." : "Start Stream"}
-                    </button>
-                    {extensionInstalled && (
-                      <p className="mt-3 text-xs text-text-muted">
-                        For remote control, open any tab and click the Flero extension.
-                      </p>
-                    )}
-                  </>
-                ) : (
-                  <p className="mt-5 max-w-sm rounded-lg border border-border-hairline bg-[#111110] px-3.5 py-2.5 text-xs text-text-secondary">
-                    Hosting requires a desktop Chromium browser (Chrome, Edge, Brave). You can still watch and chat on mobile.
+            <div className="absolute inset-0 bg-[#0b0b0d] flex flex-col items-center justify-center px-6 text-center flero-form-in">
+              {showExtensionSetup ? (
+                <>
+                  {error && <p className="mb-3 max-w-md text-xs text-live">{error}</p>}
+                  <HostExtensionCard />
+                </>
+              ) : (
+                <>
+                  <p className="text-xl font-semibold tracking-[-0.02em] text-text-primary">
+                    {overlayTitle}
                   </p>
-                )
+                  {overlayCopy && (
+                    <p
+                      className={`text-sm mt-1.5 max-w-sm ${
+                        error ? "text-live" : "text-text-secondary"
+                      }`}
+                    >
+                      {overlayCopy}
+                    </p>
+                  )}
+                  {!isLive && isRoomOwner && !hostSupported && (
+                    <p className="mt-5 max-w-sm rounded-lg border border-border-hairline bg-[#111110] px-3.5 py-2.5 text-xs text-text-secondary">
+                      Hosting requires a desktop Chromium browser (Chrome, Edge, Brave). You can still watch and chat on mobile.
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
