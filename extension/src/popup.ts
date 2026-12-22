@@ -19,9 +19,7 @@ function setError(message: string | null): void {
 }
 
 function getStatusLabel(state: ExtensionSessionState): string {
-  if (state.debuggerAttached) return "Remote Control Active";
-  if (state.active) return "Streaming Tab";
-  return "Idle";
+  return state.debuggerAttached || state.active ? "LIVE" : "IDLE";
 }
 
 function render(state: ExtensionSessionState): void {
@@ -29,6 +27,7 @@ function render(state: ExtensionSessionState): void {
   statusBadge.textContent = getStatusLabel(state);
   statusBadge.classList.toggle("live", isBusy);
   tabTitleEl.textContent = isBusy ? (state.targetTitle ?? `Tab #${state.targetTabId ?? "?"}`) : "No tab shared";
+  tabTitleEl.classList.toggle("active", isBusy);
   stopBtn.classList.toggle("hidden", !isBusy);
 }
 
