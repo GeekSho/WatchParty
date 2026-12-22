@@ -138,7 +138,7 @@ export function sendExtensionRequest<T = BridgeResponse>(
 
 export async function pingExtension(): Promise<{ installed: boolean; version?: string }> {
   try {
-    const res = await sendExtensionRequest({ type: "PING" }, 600);
+    const res = await sendExtensionRequest({ type: "PING" }, 450);
     if (res.ok && res.type === "PING") {
       return { installed: true, version: res.version };
     }

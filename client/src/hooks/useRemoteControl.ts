@@ -149,11 +149,17 @@ export function useRemoteControl({
 
   useEffect(() => {
     let cancelled = false;
-    void pingExtension().then(({ installed }) => {
-      if (cancelled) return;
-      setExtensionInstalled(installed);
-      setExtensionChecked(true);
-    });
+    pingExtension()
+      .then(({ installed }) => {
+        if (cancelled) return;
+        setExtensionInstalled(installed);
+        setExtensionChecked(true);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setExtensionInstalled(false);
+        setExtensionChecked(true);
+      });
     return () => {
       cancelled = true;
     };

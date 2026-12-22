@@ -245,8 +245,11 @@ export function VideoStage({
     else void el.requestFullscreen();
   };
 
+  const isHost = isLocalHost || isRoomOwner;
+  const isDesktopHost = isHost && hostSupported;
+  const isMobileHost = isHost && !hostSupported;
   const showExtensionSetup =
-    !isLive && isRoomOwner && hostSupported && extensionChecked && !extensionInstalled;
+    !isLive && isDesktopHost && extensionChecked && !extensionInstalled;
 
   const overlayTitle = (() => {
     if (error && isLive) return "Unable to join stream";
@@ -257,10 +260,11 @@ export function VideoStage({
   const overlayCopy = (() => {
     if (error) return error;
     if (isLive) return "Establishing peer-to-peer connection with the host.";
-    if (isRoomOwner && hostSupported && extensionChecked && extensionInstalled) {
+    if (isDesktopHost) {
+      if (!extensionChecked) return "Checking extension...";
       return 'Open your target tab and click "Share This Tab to Flero" in the Flero Host extension.';
     }
-    if (isRoomOwner && hostSupported && !extensionChecked) return "";
+    if (isMobileHost) return "";
     return "Waiting for the host to start streaming.";
   })();
 
@@ -355,7 +359,7 @@ export function VideoStage({
                       {overlayCopy}
                     </p>
                   )}
-                  {!isLive && isRoomOwner && !hostSupported && (
+                  {!isLive && isMobileHost && (
                     <p className="mt-5 max-w-sm rounded-lg border border-border-hairline bg-[#111110] px-3.5 py-2.5 text-xs text-text-secondary">
                       Hosting requires a desktop Chromium browser (Chrome, Edge, Brave). You can still watch and chat on mobile.
                     </p>
