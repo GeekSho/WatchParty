@@ -7,6 +7,7 @@ import { InviteFriendsModal } from "./components/InviteFriendsModal";
 import { RoomChat, type SystemLogEntry } from "./components/RoomChat";
 import { RoomHeader } from "./components/RoomHeader";
 import { RoomSettingsModal } from "./components/RoomSettingsModal";
+import { ServerWakeBanner } from "./components/ServerWakeBanner";
 import { Trackpad } from "./components/Trackpad";
 import { VideoStage } from "./components/VideoStage";
 import { useRemoteControl } from "./hooks/useRemoteControl";
@@ -483,14 +484,17 @@ export default function App() {
 
   if (!activeRoom) {
     return (
-      <HomePage
-        userId={session.user.id}
-        userEmail={session.user.email ?? ""}
-        profile={currentProfile}
-        inviteError={inviteError}
-        onProfileSaved={handleProfileSaved}
-        onSelectRoom={handleSelectRoom}
-      />
+      <>
+        <ServerWakeBanner isConnected={connected} isAuthenticated={Boolean(session)} />
+        <HomePage
+          userId={session.user.id}
+          userEmail={session.user.email ?? ""}
+          profile={currentProfile}
+          inviteError={inviteError}
+          onProfileSaved={handleProfileSaved}
+          onSelectRoom={handleSelectRoom}
+        />
+      </>
     );
   }
 
@@ -498,6 +502,7 @@ export default function App() {
 
   return (
     <div className="h-dvh w-full overflow-hidden flex flex-col bg-bg-base text-text-primary">
+      <ServerWakeBanner isConnected={connected} isAuthenticated={Boolean(session)} />
       <RoomHeader
         roomName={activeRoom.name}
         isLive={isLive}

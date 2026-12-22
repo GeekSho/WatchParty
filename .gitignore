@@ -7,3 +7,4 @@ dist/
 mediamtx/*.exe
 
 server/uploads/
+extension/release/

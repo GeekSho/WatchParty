@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -8,6 +9,7 @@ import {
 } from "react";
 import { Maximize, Minimize, Volume1, Volume2, VolumeX, X } from "lucide-react";
 import type { MouseButton, RemoteInputEvent } from "../lib/extensionBridge";
+import { canHostStream } from "../utils/device";
 
 interface VideoStageProps {
   stream: MediaStream | null;
@@ -112,6 +114,7 @@ export function VideoStage({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [videoRect, setVideoRect] = useState<VideoRenderRect | null>(null);
+  const hostSupported = useMemo(() => canHostStream(), []);
 
   const isStreamLive = isLive && stream !== null;
   const canControl = isController && isStreamLive;
@@ -338,21 +341,27 @@ export function VideoStage({
                 {overlayCopy}
               </p>
               {!isLive && (
-                <>
-                  <button
-                    type="button"
-                    disabled={isStarting}
-                    onClick={startStream}
-                    className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
-                  >
-                    {isStarting ? "Starting..." : "Start Stream"}
-                  </button>
-                  {extensionInstalled && (
-                    <p className="mt-3 text-xs text-text-muted">
-                      For remote control, open any tab and click the Flero extension.
-                    </p>
-                  )}
-                </>
+                hostSupported ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={isStarting}
+                      onClick={startStream}
+                      className="mt-5 h-10 px-5 rounded-xl bg-alabaster hover:bg-alabaster-hover text-bg-base text-sm font-semibold inline-flex items-center gap-2 transition-all duration-150 active:scale-[0.98] disabled:opacity-60 cursor-pointer flero-btn-sheen"
+                    >
+                      {isStarting ? "Starting..." : "Start Stream"}
+                    </button>
+                    {extensionInstalled && (
+                      <p className="mt-3 text-xs text-text-muted">
+                        For remote control, open any tab and click the Flero extension.
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <p className="mt-5 max-w-sm rounded-lg border border-border-hairline bg-[#111110] px-3.5 py-2.5 text-xs text-text-secondary">
+                    Hosting requires a desktop Chromium browser (Chrome, Edge, Brave). You can still watch and chat on mobile.
+                  </p>
+                )
               )}
             </div>
           )}

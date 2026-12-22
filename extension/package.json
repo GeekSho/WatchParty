@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc && npx esbuild src/offscreen.ts --bundle --format=iife --platform=browser --outfile=dist/offscreen.js"
+    "build": "tsc && npx esbuild src/offscreen.ts --bundle --format=iife --platform=browser --outfile=dist/offscreen.js",
+    "package": "npm run typecheck && npm run build && node scripts/package.mjs"
   },
   "keywords": [],
   "type": "module",
