@@ -1,7 +1,22 @@
 import { useState, type FormEvent } from "react";
+import { AnimatePresence, motion, MotionConfig } from "motion/react";
 import { supabase } from "../lib/supabase";
 import { FleroLogo } from "./FleroLogo";
 import { LoginArtwork } from "./LoginArtwork";
+
+const EASE_OUT = [0.23, 1, 0.32, 1] as const;
+
+const PILL_SPRING = {
+  type: "spring",
+  visualDuration: 0.22,
+  bounce: 0,
+} as const;
+
+const HEADER_VARIANTS = {
+  initial: (dir: number) => ({ opacity: 0, x: dir * 8 }),
+  animate: { opacity: 1, x: 0 },
+  exit: (dir: number) => ({ opacity: 0, x: -dir * 8 }),
+};
 
 const INPUT_CLASS =
   "h-[52px] w-full rounded-xl border border-border-hairline bg-bg-surface px-4 text-base text-text-primary placeholder:text-text-muted outline-none transition-all duration-200 focus:border-champagne/50 focus:ring-2 focus:ring-champagne/15";
@@ -62,6 +77,7 @@ export function AuthGate() {
   const [submitting, setSubmitting] = useState(false);
 
   const isSignUp = mode === "signup";
+  const direction = isSignUp ? 1 : -1;
 
   const switchMode = (next: AuthMode) => {
     setMode(next);
@@ -157,128 +173,168 @@ export function AuthGate() {
         <div className="grid w-full max-w-[1320px] grid-cols-1 items-center gap-12 lg:grid-cols-2 lg:gap-16">
           <LoginArtwork />
 
-          <form
-            onSubmit={(e) => void handleSubmit(e)}
-            style={{ animationDelay: "60ms" }}
-            className="flero-form-in mx-auto w-full max-w-[420px] lg:mx-0 lg:justify-self-end lg:mr-20"
-          >
-            <div>
-              <p className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.22em] text-champagne">
-                {isSignUp ? "CREATE ACCOUNT" : "ROOM ACCESS"}
-              </p>
-              <h1 className="mb-2.5 text-4xl font-bold tracking-tight text-text-primary">
-                {isSignUp ? "Join Flero" : "Welcome Back"}
-              </h1>
-              <p className="mb-6 text-base font-normal text-text-secondary">
-                {isSignUp
-                  ? "Create your account to host or join watch rooms."
-                  : "Sign in to open your watch rooms and stream live."}
-              </p>
-            </div>
+          <MotionConfig reducedMotion="user">
+            <form
+              onSubmit={(e) => void handleSubmit(e)}
+              style={{ animationDelay: "60ms" }}
+              className="flero-form-in mx-auto flex min-h-[564px] w-full max-w-[420px] flex-col lg:mx-0 lg:mr-20 lg:justify-self-end"
+            >
+              <div className="min-h-[126px]">
+                <AnimatePresence mode="wait" initial={false} custom={direction}>
+                  <motion.div
+                    key={mode}
+                    custom={direction}
+                    variants={HEADER_VARIANTS}
+                    initial="initial"
+                    animate="animate"
+                    exit="exit"
+                    transition={{ duration: 0.16, ease: EASE_OUT }}
+                  >
+                    <p className="mb-3 font-mono text-xs font-semibold uppercase tracking-[0.22em] text-champagne">
+                      {isSignUp ? "CREATE ACCOUNT" : "ROOM ACCESS"}
+                    </p>
+                    <h1 className="mb-2.5 text-4xl font-bold tracking-tight text-text-primary">
+                      {isSignUp ? "Join Flero" : "Welcome Back"}
+                    </h1>
+                    <p className="mb-6 text-base font-normal text-text-secondary">
+                      {isSignUp
+                        ? "Create your account to host or join watch rooms."
+                        : "Sign in to open your watch rooms and stream live."}
+                    </p>
+                  </motion.div>
+                </AnimatePresence>
+              </div>
 
-            <div className="mb-7 grid grid-cols-2 rounded-xl border border-border-hairline bg-bg-surface p-1">
-              {(["signin", "signup"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  onClick={() => switchMode(option)}
-                  className={`h-9 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                    mode === option
-                      ? "bg-alabaster text-bg-base"
-                      : "text-text-secondary hover:text-text-primary"
-                  }`}
-                >
-                  {option === "signin" ? "Sign In" : "Sign Up"}
-                </button>
-              ))}
-            </div>
+              <div className="mb-7 grid grid-cols-2 rounded-xl border border-border-hairline bg-bg-surface p-1">
+                {(["signin", "signup"] as const).map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => switchMode(option)}
+                    className={`relative h-9 cursor-pointer rounded-lg text-sm font-medium transition-colors ${
+                      mode === option
+                        ? "text-bg-base"
+                        : "text-text-secondary hover:text-text-primary"
+                    }`}
+                  >
+                    {mode === option && (
+                      <motion.span
+                        layoutId="auth-mode-pill"
+                        transition={PILL_SPRING}
+                        className="absolute inset-0 rounded-lg bg-alabaster"
+                      />
+                    )}
+                    <span className="relative z-10">
+                      {option === "signin" ? "Sign In" : "Sign Up"}
+                    </span>
+                  </button>
+                ))}
+              </div>
 
-            <div className="space-y-5">
-              {isSignUp && (
-                <div>
-                  <label htmlFor="auth-username" className={LABEL_CLASS}>
-                    USERNAME
+              <div className="flex flex-col">
+                <AnimatePresence initial={false}>
+                  {isSignUp && (
+                    <motion.div
+                      key="auth-username-field"
+                      initial={{ height: 0, opacity: 0 }}
+                      animate={{ height: "auto", opacity: 1 }}
+                      exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.2, ease: EASE_OUT }}
+                      className="overflow-hidden"
+                    >
+                      <div className="pb-5">
+                        <label htmlFor="auth-username" className={LABEL_CLASS}>
+                          USERNAME
+                        </label>
+                        <input
+                          id="auth-username"
+                          type="text"
+                          required
+                          maxLength={40}
+                          autoComplete="username"
+                          placeholder="alex"
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                <motion.div layout="position" className="mb-5">
+                  <label htmlFor="auth-email" className={LABEL_CLASS}>
+                    EMAIL
                   </label>
                   <input
-                    id="auth-username"
-                    type="text"
+                    id="auth-email"
+                    type="email"
                     required
-                    maxLength={40}
-                    autoComplete="username"
-                    placeholder="alex"
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    autoComplete="email"
+                    placeholder="you@domain.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
                     className={INPUT_CLASS}
                   />
-                </div>
+                </motion.div>
+
+                <motion.div layout="position">
+                  <label htmlFor="auth-password" className={LABEL_CLASS}>
+                    PASSWORD
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="auth-password"
+                      type={showPassword ? "text" : "password"}
+                      required
+                      minLength={isSignUp ? 6 : undefined}
+                      autoComplete={isSignUp ? "new-password" : "current-password"}
+                      placeholder="••••••••"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className={`${INPUT_CLASS} pr-12`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      className="absolute right-3.5 top-1/2 -translate-y-1/2 cursor-pointer text-text-secondary transition-transform duration-150 hover:text-text-primary active:scale-90"
+                    >
+                      <EyeIcon visible={showPassword} />
+                    </button>
+                  </div>
+                </motion.div>
+              </div>
+
+              {error && (
+                <p key={error} className="flero-shake mt-4 text-xs text-live">
+                  {error}
+                </p>
               )}
 
-              <div>
-                <label htmlFor="auth-email" className={LABEL_CLASS}>
-                  EMAIL
-                </label>
-                <input
-                  id="auth-email"
-                  type="email"
-                  required
-                  autoComplete="email"
-                  placeholder="you@domain.com"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className={INPUT_CLASS}
-                />
-              </div>
+              {notice && <p className="mt-4 text-xs text-champagne">{notice}</p>}
 
-              <div>
-                <label htmlFor="auth-password" className={LABEL_CLASS}>
-                  PASSWORD
-                </label>
-                <div className="relative">
-                  <input
-                    id="auth-password"
-                    type={showPassword ? "text" : "password"}
-                    required
-                    minLength={isSignUp ? 6 : undefined}
-                    autoComplete={isSignUp ? "new-password" : "current-password"}
-                    placeholder="••••••••"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className={`${INPUT_CLASS} pr-12`}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((prev) => !prev)}
-                    aria-label={showPassword ? "Hide password" : "Show password"}
-                    className="absolute right-3.5 top-1/2 -translate-y-1/2 cursor-pointer text-text-secondary transition-transform duration-150 hover:text-text-primary active:scale-90"
-                  >
-                    <EyeIcon visible={showPassword} />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {error && (
-              <p key={error} className="flero-shake mt-4 text-xs text-live">
-                {error}
-              </p>
-            )}
-
-            {notice && <p className="mt-4 text-xs text-champagne">{notice}</p>}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="flero-btn-sheen mt-7 h-[52px] w-full cursor-pointer rounded-xl bg-alabaster text-base font-semibold text-bg-base transition-all duration-200 hover:bg-alabaster-hover active:scale-[0.985] disabled:opacity-50"
-            >
-              {submitting
-                ? isSignUp
-                  ? "Creating account..."
-                  : "Signing in..."
-                : isSignUp
-                  ? "Create Account"
-                  : "Sign In"}
-            </button>
-          </form>
+              <motion.div
+                layout="position"
+                transition={{ duration: 0.2, ease: EASE_OUT }}
+                className="mt-6"
+              >
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="flero-btn-sheen h-[52px] w-full cursor-pointer rounded-xl bg-alabaster text-base font-semibold text-bg-base transition-all duration-200 hover:bg-alabaster-hover active:scale-[0.985] disabled:opacity-50"
+                >
+                  {submitting
+                    ? isSignUp
+                      ? "Creating account..."
+                      : "Signing in..."
+                    : isSignUp
+                      ? "Create Account"
+                      : "Sign In"}
+                </button>
+              </motion.div>
+            </form>
+          </MotionConfig>
         </div>
       </main>
     </div>
